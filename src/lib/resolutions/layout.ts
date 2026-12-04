@@ -22,6 +22,20 @@ export function normalizeNodeRect(node: {
   };
 }
 
+export function exactNodeRect(node: {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}): LayoutRect {
+  return {
+    x: node.x,
+    y: node.y,
+    width: node.width,
+    height: node.height,
+  };
+}
+
 export function rectsOverlap(
   a: LayoutRect,
   b: LayoutRect,

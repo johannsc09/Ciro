@@ -54,7 +54,9 @@ import {
   splitResolutionNotes,
 } from "@/lib/resolutions/helpers";
 import {
+  exactNodeRect,
   findNearestFreeSpot,
+  hasCollision,
   normalizeNodeRect,
 } from "@/lib/resolutions/layout";
 
@@ -344,6 +346,13 @@ export function ResolutionsView() {
     worldY: number;
   } | null>(null);
   const pinchingActiveRef = useRef(false);
+  const [returningNodeIds, setReturningNodeIds] = useState<string[]>([]);
+  const [collidingNodeIds, setCollidingNodeIds] = useState<string[]>([]);
+  const [collisionNotice, setCollisionNotice] = useState<string | null>(null);
+  const returnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const collisionNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
   const dragRef = useRef<DragState | null>(null);
   const colorSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bulkUndoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1299,6 +1308,14 @@ export function ResolutionsView() {
       setSelectedNodeIds([node.id]);
     }
 
+    if (returnTimerRef.current) {
+      clearTimeout(returnTimerRef.current);
+      returnTimerRef.current = null;
+    }
+    if (returningNodeIds.length > 0) {
+      setReturningNodeIds([]);
+    }
+
     e.currentTarget.setPointerCapture(e.pointerId);
     dragRef.current = {
       mode: "move",
@@ -1328,6 +1345,14 @@ export function ResolutionsView() {
 
     if (!selectedSet.has(node.id) || selectedNodes.length <= 1) {
       setSelectedNodeIds([node.id]);
+    }
+
+    if (returnTimerRef.current) {
+      clearTimeout(returnTimerRef.current);
+      returnTimerRef.current = null;
+    }
+    if (returningNodeIds.length > 0) {
+      setReturningNodeIds([]);
     }
 
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -1385,17 +1410,43 @@ export function ResolutionsView() {
       const dx = (e.clientX - drag.startX) / zoom;
       const dy = (e.clientY - drag.startY) / zoom;
       if (Math.abs(dx) > 3 || Math.abs(dy) > 3) drag.moved = true;
+
+      const movingIds = new Set(drag.items.map((item) => item.id));
+      const stationaryRects = boardNodes
+        .filter((n) => !movingIds.has(n.id))
+        .map((n) => exactNodeRect(n));
+      const nextPositions: Array<{ id: string; x: number; y: number }> = [];
+      const nextColliding: string[] = [];
+
+      for (const item of drag.items) {
+        const nx = Math.round(item.origX + dx);
+        const ny = Math.round(item.origY + dy);
+        nextPositions.push({ id: item.id, x: nx, y: ny });
+        const origNode = boardNodes.find((n) => n.id === item.id);
+        if (
+          origNode &&
+          hasCollision(
+            { x: nx, y: ny, width: origNode.width, height: origNode.height },
+            stationaryRects,
+            8
+          )
+        ) {
+          nextColliding.push(item.id);
+        }
+      }
+
       setLiveOverrides((prev) => {
         const next = { ...prev };
-        for (const item of drag.items) {
-          next[item.id] = {
-            ...next[item.id],
-            x: Math.round(item.origX + dx),
-            y: Math.round(item.origY + dy),
+        for (const pos of nextPositions) {
+          next[pos.id] = {
+            ...next[pos.id],
+            x: pos.x,
+            y: pos.y,
           };
         }
         return next;
       });
+      setCollidingNodeIds(nextColliding);
     } else if (drag.mode === "resize") {
       const dw = (e.clientX - drag.startX) / zoom;
       const dh = (e.clientY - drag.startY) / zoom;
@@ -1424,20 +1475,73 @@ export function ResolutionsView() {
     }
 
     if (drag.mode === "move" && drag.moved) {
+      setCollidingNodeIds([]);
       const movingIds = new Set(drag.items.map((item) => item.id));
-      const occupied = boardNodes
+      const stationaryRects = boardNodes
         .filter((n) => !movingIds.has(n.id))
-        .map((n) => normalizeNodeRect(n));
-      const updates: Array<{ id: string; patch: Partial<ResolutionNode> }> = [];
+        .map((n) => exactNodeRect(n));
+
+      // Verifica colisão real com qualquer balão parado (sem clamp artificial para >= 48)
+      let hasAnyOverlap = false;
       for (const item of drag.items) {
         const ov = liveOverrides[item.id];
         const origNode = boardNodes.find((n) => n.id === item.id);
+        if (ov && ov.x !== undefined && ov.y !== undefined && origNode) {
+          const candidate = {
+            x: ov.x,
+            y: ov.y,
+            width: origNode.width,
+            height: origNode.height,
+          };
+          if (hasCollision(candidate, stationaryRects, 8)) {
+            hasAnyOverlap = true;
+            break;
+          }
+        }
+      }
+
+      if (hasAnyOverlap) {
+        const bouncedIds = drag.items.map((i) => i.id);
+        setReturningNodeIds(bouncedIds);
+        setLiveOverrides((prev) => {
+          const next = { ...prev };
+          for (const item of drag.items) {
+            next[item.id] = {
+              ...next[item.id],
+              x: item.origX,
+              y: item.origY,
+            };
+          }
+          return next;
+        });
+
+        setCollisionNotice(
+          "Os balões não podem ficar um em cima do outro."
+        );
+        if (collisionNoticeTimerRef.current) {
+          clearTimeout(collisionNoticeTimerRef.current);
+        }
+        collisionNoticeTimerRef.current = setTimeout(() => {
+          setCollisionNotice(null);
+        }, 2800);
+
+        if (returnTimerRef.current) clearTimeout(returnTimerRef.current);
+        returnTimerRef.current = setTimeout(() => {
+          setReturningNodeIds([]);
+          setLiveOverrides((prev) => {
+            const next = { ...prev };
+            for (const id of bouncedIds) delete next[id];
+            return next;
+          });
+        }, 360);
+        return;
+      }
+
+      const updates: Array<{ id: string; patch: Partial<ResolutionNode> }> = [];
+      for (const item of drag.items) {
+        const ov = liveOverrides[item.id];
         if (ov && ov.x !== undefined && ov.y !== undefined) {
-          const w = origNode?.width ?? 252;
-          const h = origNode?.height ?? 156;
-          const spot = findNearestFreeSpot(ov.x, ov.y, w, h, occupied, 24);
-          occupied.push(normalizeNodeRect({ x: spot.x, y: spot.y, width: w, height: h }));
-          updates.push({ id: item.id, patch: { x: spot.x, y: spot.y } });
+          updates.push({ id: item.id, patch: { x: ov.x, y: ov.y } });
         }
       }
       if (updates.length > 0) {
@@ -1449,6 +1553,8 @@ export function ResolutionsView() {
           });
         });
       }
+    } else if (drag.mode === "move") {
+      setCollidingNodeIds([]);
     } else if (drag.mode === "resize") {
       const updates: Array<{ id: string; patch: Partial<ResolutionNode> }> = [];
       for (const item of drag.items) {
@@ -1900,6 +2006,17 @@ export function ResolutionsView() {
               backgroundPosition: `${pan.x}px ${pan.y}px`,
             }}
           >
+            {/* Aviso flutuante rápido quando tentar soltar um balão sobre outro */}
+            {collisionNotice && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="animate-msg-in pointer-events-none absolute left-1/2 top-3 z-30 -translate-x-1/2 rounded-full border border-[var(--clay-border)] bg-[var(--bg-surface)]/95 px-4 py-1.5 text-xs font-semibold text-[var(--clay-ink)] shadow-[var(--shadow-popover)] backdrop-blur-sm"
+              >
+                {collisionNotice}
+              </div>
+            )}
+
             {/* Transformed World Layer */}
             <div
               className="pointer-events-none absolute left-0 top-0 origin-top-left"
@@ -2087,6 +2204,9 @@ export function ResolutionsView() {
                       : "#1F1B16"
                   : null;
 
+                const isReturning = returningNodeIds.includes(node.id);
+                const isColliding = collidingNodeIds.includes(node.id);
+
                 return (
                   <div
                     key={node.id}
@@ -2097,19 +2217,24 @@ export function ResolutionsView() {
                       width: node.width,
                       height: node.height,
                       padding: `${typo.pad}px`,
-                      borderColor: bubbleBorder,
+                      borderColor: isColliding ? "var(--clay-ink)" : bubbleBorder,
                       background: bubbleBackground,
-                      boxShadow: selectionRing
-                        ? `0 0 0 2px ${selectionRing}, 0 16px 32px -12px ${hexToRgba(hex, isDark ? 0.45 : 0.28)}`
-                        : isDark
-                          ? "0 12px 26px -12px rgba(0,0,0,0.65)"
-                          : "0 10px 24px -12px rgba(31,27,22,0.18)",
+                      transition: isReturning
+                        ? "left 340ms cubic-bezier(0.22, 1, 0.36, 1), top 340ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 200ms ease"
+                        : undefined,
+                      boxShadow: isColliding
+                        ? "0 0 0 2px var(--clay-ink), 0 14px 28px -10px rgba(180,60,40,0.35)"
+                        : selectionRing
+                          ? `0 0 0 2px ${selectionRing}, 0 16px 32px -12px ${hexToRgba(hex, isDark ? 0.45 : 0.28)}`
+                          : isDark
+                            ? "0 12px 26px -12px rgba(0,0,0,0.65)"
+                            : "0 10px 24px -12px rgba(31,27,22,0.18)",
                     }}
                     className={`group pointer-events-auto absolute flex select-none flex-col justify-between overflow-hidden rounded-2xl border-2 transition-shadow ${
                       isConnectTarget
                         ? "cursor-pointer ring-2 ring-[var(--accent)]"
                         : ""
-                    }`}
+                    } ${isColliding ? "opacity-90" : ""}`}
                   >
                     {/* Top Bar */}
                     <div className="flex min-w-0 shrink-0 items-center justify-between gap-1.5">
