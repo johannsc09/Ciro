@@ -1250,6 +1250,10 @@ export function ResolutionsView() {
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (pinchingActiveRef.current || pinchRef.current) return;
     if (e.target !== e.currentTarget) return;
+    e.preventDefault();
+    if (typeof window !== "undefined") {
+      window.getSelection()?.removeAllRanges();
+    }
     setConnectingFromId(null);
     e.currentTarget.setPointerCapture(e.pointerId);
 
@@ -1287,6 +1291,10 @@ export function ResolutionsView() {
   ) => {
     if (pinchingActiveRef.current || pinchRef.current) return;
     e.stopPropagation();
+    e.preventDefault();
+    if (typeof window !== "undefined") {
+      window.getSelection()?.removeAllRanges();
+    }
     if (connectingFromId) {
       void handleConnectTo(node.id);
       return;
@@ -1336,6 +1344,7 @@ export function ResolutionsView() {
   ) => {
     if (pinchingActiveRef.current || pinchRef.current) return;
     e.stopPropagation();
+    e.preventDefault();
 
     // Se o balão está numa seleção múltipla, redimensiona todos mantendo a diferença relativa
     const resizeGroup =
@@ -1615,194 +1624,225 @@ export function ResolutionsView() {
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
-      {/* Top Toolbar (recolhível para máxima área do mapa) */}
-      <div className="ciro-reveal ciro-reveal-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 sm:px-6">
-        {toolbarCollapsed ? (
-          <div className="flex h-11 items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2 text-xs">
-              <span className="truncate font-editorial text-base font-medium text-[var(--ink-primary)]">
-                {activeBoard ? activeBoard.title : "Resoluções"}
-              </span>
-              {activeBoard && (
-                <span className="shrink-0 rounded-lg bg-[var(--bg-canvas)] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[var(--ink-secondary)]">
-                  {boardStats.completed}/{boardStats.total} ({boardStats.pct}%)
+      {/* Top Toolbar (recolhível com animação suave para máxima área do mapa) */}
+      <div className="ciro-reveal ciro-reveal-1 select-none overflow-hidden border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 sm:px-6">
+        {/* Barra recolhida */}
+        <div
+          aria-hidden={!toolbarCollapsed}
+          className={`grid transition-[grid-template-rows,opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+            toolbarCollapsed
+              ? "translate-y-0 grid-rows-[1fr] opacity-100"
+              : "pointer-events-none -translate-y-1 grid-rows-[0fr] opacity-0"
+          }`}
+        >
+          <div className="min-h-0 overflow-hidden">
+            <div className="flex h-11 items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2 text-xs">
+                <span className="truncate font-editorial text-base font-medium text-[var(--ink-primary)]">
+                  {activeBoard ? activeBoard.title : "Resoluções"}
                 </span>
-              )}
+                {activeBoard && (
+                  <span className="shrink-0 rounded-lg bg-[var(--bg-canvas)] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[var(--ink-secondary)]">
+                    {boardStats.completed}/{boardStats.total} ({boardStats.pct}%)
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                tabIndex={toolbarCollapsed ? 0 : -1}
+                onClick={() => setToolbarCollapsed(false)}
+                aria-expanded={false}
+                aria-label="Expandir barra de resoluções"
+                title="Expandir barra"
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+              >
+                <span>Opções</span>
+                <ChevronDown aria-hidden={true} className="h-4 w-4" />
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setToolbarCollapsed(false)}
-              aria-expanded={false}
-              aria-label="Expandir barra de resoluções"
-              title="Expandir barra"
-              className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
-            >
-              <span>Opções</span>
-              <ChevronDown aria-hidden={true} className="h-4 w-4" />
-            </button>
           </div>
-        ) : (
-          <div className="flex flex-wrap items-center justify-between gap-2.5 py-3">
-            <div className="flex w-full items-start justify-between gap-2 sm:w-auto sm:flex-wrap sm:items-center">
-              <div className="flex flex-wrap items-center gap-2">
-                <div>
-                  <h1 className="font-editorial text-xl font-medium text-[var(--ink-primary)] sm:text-2xl">
-                    Resoluções
-                  </h1>
-                  <p className="text-xs text-[var(--ink-secondary)]">
-                    {activeBoard
-                      ? `${boardStats.completed}/${boardStats.total} passos concluídos (${boardStats.pct}%)`
-                      : "Crie um quadro livre para mapear suas metas"}
-                  </p>
-                </div>
+        </div>
 
-                {/* Board Pills */}
-                <div className="flex flex-wrap items-center gap-1.5 sm:ml-2">
-                  {boards.map((b) => (
-                    <button
-                      key={b.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedBoardId(b.id);
-                        setSelectedNodeIds([]);
-                        setConnectingFromId(null);
-                      }}
-                      className={`min-h-[34px] rounded-xl px-3 py-1 text-xs font-semibold transition ${
-                        activeBoard?.id === b.id
-                          ? "border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                          : "border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
-                      }`}
-                    >
-                      {b.title}
-                    </button>
-                  ))}
+        {/* Barra expandida */}
+        <div
+          aria-hidden={toolbarCollapsed}
+          className={`grid transition-[grid-template-rows,opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+            toolbarCollapsed
+              ? "pointer-events-none -translate-y-2 grid-rows-[0fr] opacity-0"
+              : "translate-y-0 grid-rows-[1fr] opacity-100"
+          }`}
+        >
+          <div className="min-h-0 overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 py-3">
+              <div className="flex w-full items-start justify-between gap-2 sm:w-auto sm:flex-wrap sm:items-center">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div>
+                    <h1 className="font-editorial text-xl font-medium text-[var(--ink-primary)] sm:text-2xl">
+                      Resoluções
+                    </h1>
+                    <p className="text-xs text-[var(--ink-secondary)]">
+                      {activeBoard
+                        ? `${boardStats.completed}/${boardStats.total} passos concluídos (${boardStats.pct}%)`
+                        : "Crie um quadro livre para mapear suas metas"}
+                    </p>
+                  </div>
 
-                  {creatingBoard ? (
-                    <form
-                      onSubmit={handleCreateBoard}
-                      className="flex items-center gap-1"
-                    >
-                      <input
-                        type="text"
-                        autoFocus
-                        aria-label="Nome do novo quadro"
-                        placeholder="Ex.: 2027"
-                        value={newBoardTitle}
-                        onChange={(e) => setNewBoardTitle(e.target.value)}
-                        className="w-36 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
-                      />
+                  {/* Board Pills */}
+                  <div className="flex flex-wrap items-center gap-1.5 sm:ml-2">
+                    {boards.map((b) => (
                       <button
-                        type="submit"
-                        className="rounded-lg bg-[var(--accent)] px-2.5 py-1 text-xs font-semibold text-[var(--accent-ink)]"
+                        key={b.id}
+                        type="button"
+                        tabIndex={toolbarCollapsed ? -1 : 0}
+                        onClick={() => {
+                          setSelectedBoardId(b.id);
+                          setSelectedNodeIds([]);
+                          setConnectingFromId(null);
+                        }}
+                        className={`min-h-[34px] rounded-xl px-3 py-1 text-xs font-semibold transition ${
+                          activeBoard?.id === b.id
+                            ? "border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                            : "border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+                        }`}
                       >
-                        Criar
+                        {b.title}
                       </button>
+                    ))}
+
+                    {creatingBoard ? (
+                      <form
+                        onSubmit={handleCreateBoard}
+                        className="flex items-center gap-1"
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          aria-label="Nome do novo quadro"
+                          placeholder="Ex.: 2027"
+                          value={newBoardTitle}
+                          onChange={(e) => setNewBoardTitle(e.target.value)}
+                          className="w-36 select-text rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+                        />
+                        <button
+                          type="submit"
+                          className="rounded-lg bg-[var(--accent)] px-2.5 py-1 text-xs font-semibold text-[var(--accent-ink)]"
+                        >
+                          Criar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCreatingBoard(false)}
+                          aria-label="Cancelar novo quadro"
+                          className="p-1 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                        >
+                          <X aria-hidden={true} className="h-3.5 w-3.5" />
+                        </button>
+                      </form>
+                    ) : (
                       <button
                         type="button"
-                        onClick={() => setCreatingBoard(false)}
-                        aria-label="Cancelar novo quadro"
-                        className="p-1 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                        tabIndex={toolbarCollapsed ? -1 : 0}
+                        onClick={() => setCreatingBoard(true)}
+                        className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-dashed border-[var(--border-strong)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
                       >
-                        <X aria-hidden={true} className="h-3.5 w-3.5" />
+                        <Plus aria-hidden={true} className="h-3.5 w-3.5" />
+                        <span>Quadro</span>
                       </button>
-                    </form>
-                  ) : (
+                    )}
+                  </div>
+                </div>
+
+                {/* Botão de recolher visível no topo direito no mobile */}
+                <button
+                  type="button"
+                  tabIndex={toolbarCollapsed ? -1 : 0}
+                  onClick={() => setToolbarCollapsed(true)}
+                  aria-expanded={true}
+                  aria-label="Recolher barra de resoluções"
+                  title="Recolher barra"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--ink-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] sm:hidden"
+                >
+                  <ChevronUp aria-hidden={true} className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* Right Controls */}
+              <div className="flex flex-wrap items-center gap-2">
+                {activeBoard && (
+                  <>
                     <button
                       type="button"
-                      onClick={() => setCreatingBoard(true)}
-                      className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-dashed border-[var(--border-strong)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                      tabIndex={toolbarCollapsed ? -1 : 0}
+                      onClick={() => {
+                        setCreatingNodeKind("main");
+                        setNewNodeColor(DEFAULT_MAIN_HEX);
+                      }}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-[var(--accent-ink)] transition hover:bg-[var(--accent-hover)]"
+                    >
+                      <Target aria-hidden={true} className="h-3.5 w-3.5" />
+                      <span>+ Meta Principal</span>
+                    </button>
+                    <button
+                      type="button"
+                      tabIndex={toolbarCollapsed ? -1 : 0}
+                      onClick={() => {
+                        setCreatingNodeKind("sub");
+                        setNewNodeColor(DEFAULT_SUB_HEX);
+                      }}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-1.5 text-xs font-semibold text-[var(--ink-primary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
                     >
                       <Plus aria-hidden={true} className="h-3.5 w-3.5" />
-                      <span>Quadro</span>
+                      <span>Sub-meta</span>
                     </button>
-                  )}
+                  </>
+                )}
+
+                {/* Canvas vs List Toggle */}
+                <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5 text-xs">
+                  <button
+                    type="button"
+                    tabIndex={toolbarCollapsed ? -1 : 0}
+                    onClick={() => setViewMode("canvas")}
+                    className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 py-1 font-semibold transition ${
+                      viewMode === "canvas"
+                        ? "bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-sm"
+                        : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    <MapIcon aria-hidden={true} className="h-3.5 w-3.5" />
+                    <span>Mapa</span>
+                  </button>
+                  <button
+                    type="button"
+                    tabIndex={toolbarCollapsed ? -1 : 0}
+                    onClick={() => setViewMode("list")}
+                    className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 py-1 font-semibold transition ${
+                      viewMode === "list"
+                        ? "bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-sm"
+                        : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    <List aria-hidden={true} className="h-3.5 w-3.5" />
+                    <span>Lista</span>
+                  </button>
                 </div>
-              </div>
 
-              {/* Botão de recolher visível no topo direito no mobile */}
-              <button
-                type="button"
-                onClick={() => setToolbarCollapsed(true)}
-                aria-expanded={true}
-                aria-label="Recolher barra de resoluções"
-                title="Recolher barra"
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--ink-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] sm:hidden"
-              >
-                <ChevronUp aria-hidden={true} className="h-4 w-4" />
-              </button>
-            </div>
-
-            {/* Right Controls */}
-            <div className="flex flex-wrap items-center gap-2">
-              {activeBoard && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCreatingNodeKind("main");
-                      setNewNodeColor(DEFAULT_MAIN_HEX);
-                    }}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-[var(--accent-ink)] transition hover:bg-[var(--accent-hover)]"
-                  >
-                    <Target aria-hidden={true} className="h-3.5 w-3.5" />
-                    <span>+ Meta Principal</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCreatingNodeKind("sub");
-                      setNewNodeColor(DEFAULT_SUB_HEX);
-                    }}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-1.5 text-xs font-semibold text-[var(--ink-primary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
-                  >
-                    <Plus aria-hidden={true} className="h-3.5 w-3.5" />
-                    <span>Sub-meta</span>
-                  </button>
-                </>
-              )}
-
-              {/* Canvas vs List Toggle */}
-              <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5 text-xs">
+                {/* Botão de recolher no desktop */}
                 <button
                   type="button"
-                  onClick={() => setViewMode("canvas")}
-                  className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 py-1 font-semibold transition ${
-                    viewMode === "canvas"
-                      ? "bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-sm"
-                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                  }`}
+                  tabIndex={toolbarCollapsed ? -1 : 0}
+                  onClick={() => setToolbarCollapsed(true)}
+                  aria-expanded={true}
+                  aria-label="Recolher barra de resoluções"
+                  title="Recolher barra"
+                  className="hidden h-9 w-9 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--ink-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] sm:inline-flex"
                 >
-                  <MapIcon aria-hidden={true} className="h-3.5 w-3.5" />
-                  <span>Mapa</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewMode("list")}
-                  className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 py-1 font-semibold transition ${
-                    viewMode === "list"
-                      ? "bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-sm"
-                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                  }`}
-                >
-                  <List aria-hidden={true} className="h-3.5 w-3.5" />
-                  <span>Lista</span>
+                  <ChevronUp aria-hidden={true} className="h-4 w-4" />
                 </button>
               </div>
-
-              {/* Botão de recolher no desktop */}
-              <button
-                type="button"
-                onClick={() => setToolbarCollapsed(true)}
-                aria-expanded={true}
-                aria-label="Recolher barra de resoluções"
-                title="Recolher barra"
-                className="hidden h-9 w-9 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--ink-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] sm:inline-flex"
-              >
-                <ChevronUp aria-hidden={true} className="h-4 w-4" />
-              </button>
             </div>
           </div>
-        )}
+        </div>
       </div>
 
       {/* Banners */}
@@ -1994,7 +2034,8 @@ export function ResolutionsView() {
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
-            className={`relative flex-1 touch-none overflow-hidden bg-[var(--bg-canvas)] ${
+            onDragStart={(e) => e.preventDefault()}
+            className={`relative flex-1 select-none touch-none overflow-hidden bg-[var(--bg-canvas)] ${
               toolMode === "select"
                 ? "cursor-crosshair"
                 : "cursor-grab active:cursor-grabbing"
