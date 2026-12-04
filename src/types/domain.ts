@@ -1,0 +1,308 @@
+export type NavTab =
+  | "now"
+  | "chat"
+  | "finances"
+  | "resolutions"
+  | "tasks"
+  | "reminders"
+  | "habits"
+  | "diet"
+  | "journal"
+  | "summary";
+
+export type FinanceScope = "personal" | "business";
+export type TransactionType = "income" | "expense";
+export type SubscriptionKind = "fixed" | "budget";
+export type TaskStatus = "todo" | "in_progress" | "done";
+export type TaskPriority = "low" | "medium" | "high";
+export type ReminderRecurrence = "once" | "daily" | "weekly" | "monthly";
+export type MealType = "breakfast" | "lunch" | "dinner" | "snack";
+export type JournalEntryType = "journal" | "note";
+
+export type AiTone = "direto" | "equilibrado" | "acolhedor";
+
+export interface UserProfile {
+  userId: string;
+  displayName: string;
+  dailyCalorieGoal: number;
+  dailyProteinGoal: number;
+  dailyCarbsGoal: number;
+  dailyFatGoal: number;
+  monthlyIncomePersonal: number;
+  monthlyIncomeBusiness: number;
+  voiceMinutesLimit: number;
+  voiceMinutesUsed: number;
+  planTier: "iniciante" | "basico" | "premium";
+  aiMemory?: string;
+  aiTone?: AiTone;
+  dailyBriefingDate?: string | null;
+  dailyBriefingText?: string | null;
+}
+
+export interface ToolActionCard {
+  id: string;
+  toolName: string;
+  module: Exclude<NavTab, "chat" | "now">;
+  title: string;
+  subtitle: string;
+  badge?: string;
+  entityType:
+    | "transaction"
+    | "savings_goal"
+    | "subscription"
+    | "resolution_node"
+    | "task"
+    | "reminder"
+    | "habit"
+    | "habit_log"
+    | "meal"
+    | "journal"
+    | "overview";
+  entityId?: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  userId: string;
+  role: "user" | "assistant";
+  content: string;
+  mediaType: "none" | "audio" | "image";
+  mediaUrl?: string | null;
+  toolActions: ToolActionCard[];
+  interactionId?: string | null;
+  createdAt: string;
+}
+
+export interface Transaction {
+  id: string;
+  userId: string;
+  scope: FinanceScope;
+  type: TransactionType;
+  amount: number;
+  category: string;
+  description: string;
+  subscriptionId?: string | null;
+  occurredAt: string;
+  createdAt: string;
+}
+
+export interface SavingsGoal {
+  id: string;
+  userId: string;
+  scope: FinanceScope;
+  name: string;
+  targetAmount: number;
+  currentAmount: number;
+  deadline?: string | null;
+  createdAt: string;
+}
+
+export interface Subscription {
+  id: string;
+  userId: string;
+  scope: FinanceScope;
+  kind?: SubscriptionKind;
+  name: string;
+  amount: number;
+  billingCycle: "monthly" | "yearly";
+  billingDay: number;
+  category: string;
+  active: boolean;
+  createdAt: string;
+}
+
+export interface BillPayment {
+  id: string;
+  userId: string;
+  subscriptionId: string;
+  monthKey: string; // YYYY-MM
+  paid: boolean;
+  paidAt: string;
+}
+
+export interface CreditCard {
+  id: string;
+  userId: string;
+  scope: FinanceScope;
+  name: string;
+  brand: string;
+  creditLimit: number;
+  closingDay: number;
+  dueDay: number;
+  color: string;
+  createdAt: string;
+}
+
+export interface CardInvoice {
+  id: string;
+  userId: string;
+  cardId: string;
+  monthKey: string; // YYYY-MM
+  amount: number;
+  paid: boolean;
+  updatedAt: string;
+}
+
+export interface Habit {
+  id: string;
+  userId: string;
+  name: string;
+  icon: string;
+  color: string;
+  frequency: "daily" | "weekly";
+  createdAt: string;
+}
+
+export interface HabitLog {
+  id: string;
+  userId: string;
+  habitId: string;
+  completedDate: string; // YYYY-MM-DD
+  createdAt: string;
+}
+
+export interface HabitWithStats extends Habit {
+  streak: number;
+  completedToday: boolean;
+  completedDates: string[];
+}
+
+export interface TaskItem {
+  id: string;
+  userId: string;
+  title: string;
+  description: string;
+  status: TaskStatus;
+  priority: TaskPriority;
+  dueDate?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReminderItem {
+  id: string;
+  userId: string;
+  title: string;
+  remindAt: string;
+  recurrence: ReminderRecurrence;
+  completed: boolean;
+  createdAt: string;
+}
+
+export interface MealFoodItem {
+  name: string;
+  portion: string;
+  calories: number;
+}
+
+export interface MealEntry {
+  id: string;
+  userId: string;
+  name: string;
+  mealType: MealType;
+  calories: number;
+  proteinG: number;
+  carbsG: number;
+  fatG: number;
+  items: MealFoodItem[];
+  imageUrl?: string | null;
+  eatenAt: string;
+  createdAt: string;
+}
+
+export interface JournalEntry {
+  id: string;
+  userId: string;
+  title: string;
+  content: string;
+  mood: string;
+  tags: string[];
+  entryType: JournalEntryType;
+  createdAt: string;
+}
+
+export interface WeeklySummaryMetrics {
+  incomeTotal: number;
+  expenseTotal: number;
+  netBalance: number;
+  tasksCompleted: number;
+  tasksPending: number;
+  habitCheckins: number;
+  avgDailyCalories: number;
+  mealsLogged: number;
+  journalCount: number;
+  remindersCreated: number;
+}
+
+export interface WeeklySummary {
+  id: string;
+  userId: string;
+  weekStart: string;
+  weekEnd: string;
+  summaryMarkdown: string;
+  metrics: WeeklySummaryMetrics;
+  createdAt: string;
+}
+
+export interface ResolutionBoard {
+  id: string;
+  userId: string;
+  title: string;
+  description: string;
+  createdAt: string;
+}
+
+export interface ResolutionNode {
+  id: string;
+  userId: string;
+  boardId: string;
+  title: string;
+  notes: string;
+  kind: "main" | "sub";
+  category: string;
+  color: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  completed: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ResolutionEdge {
+  id: string;
+  userId: string;
+  boardId: string;
+  sourceNodeId: string;
+  targetNodeId: string;
+  createdAt: string;
+}
+
+export interface AppStatus {
+  storageMode: "supabase" | "local";
+  aiMode: "gemini" | "demo";
+  authenticated: boolean;
+  userEmail?: string | null;
+}
+
+export interface OverviewPayload {
+  profile: UserProfile;
+  messages: ChatMessage[];
+  transactions: Transaction[];
+  savingsGoals: SavingsGoal[];
+  subscriptions: Subscription[];
+  billPayments: BillPayment[];
+  creditCards: CreditCard[];
+  cardInvoices: CardInvoice[];
+  habits: HabitWithStats[];
+  tasks: TaskItem[];
+  reminders: ReminderItem[];
+  meals: MealEntry[];
+  journalEntries: JournalEntry[];
+  weeklySummaries: WeeklySummary[];
+  resolutionBoards: ResolutionBoard[];
+  resolutionNodes: ResolutionNode[];
+  resolutionEdges: ResolutionEdge[];
+  appStatus: AppStatus;
+}

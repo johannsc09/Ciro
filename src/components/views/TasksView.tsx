@@ -1,0 +1,392 @@
+"use client";
+
+import React, { useMemo, useState } from "react";
+import {
+  Calendar,
+  CheckCircle2,
+  Circle,
+  Columns3,
+  List,
+  Plus,
+  Trash2,
+} from "lucide-react";
+import { useTony } from "@/context/TonyContext";
+import type { TaskPriority, TaskStatus } from "@/types/domain";
+
+const PRIORITY_BADGE: Record<TaskPriority, string> = {
+  high: "bg-[var(--clay-bg)] text-[var(--clay-ink)] border-[var(--clay-border)]",
+  medium:
+    "bg-[var(--honey-bg)] text-[var(--honey-ink)] border-[var(--honey-border)]",
+  low: "bg-[var(--mist-bg)] text-[var(--mist-ink)] border-[var(--mist-border)]",
+};
+
+const PRIORITY_LABEL: Record<TaskPriority, string> = {
+  high: "Alta",
+  medium: "Média",
+  low: "Baixa",
+};
+
+export function TasksView() {
+  const { data, refresh, setTaskStatusOptimistic, deleteWithUndo } = useTony();
+  const [viewMode, setViewMode] = useState<"list" | "kanban" | "calendar">(
+    "kanban"
+  );
+  const [title, setTitle] = useState("");
+  const [priority, setPriority] = useState<TaskPriority>("medium");
+  const [dueDate, setDueDate] = useState("");
+
+  const tasks = data?.tasks ?? [];
+
+  const handleAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim()) return;
+    await fetch("/api/tasks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: title.trim(),
+        priority,
+        dueDate: dueDate || null,
+      }),
+    });
+    setTitle("");
+    setDueDate("");
+    await refresh();
+  };
+
+  const setStatus = (id: string, status: TaskStatus) => {
+    void setTaskStatusOptimistic(id, status);
+  };
+
+  const removeTask = (id: string) => {
+    const item = tasks.find((t) => t.id === id);
+    if (!item) return;
+    void deleteWithUndo({ type: "task", item });
+  };
+
+  const calendarDays = useMemo(() => {
+    const now = new Date();
+    const year = now.getFullYear();
+    const month = now.getMonth();
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const firstWeekday = new Date(year, month, 1).getDay();
+    const cells: Array<{ day: number | null; dateStr: string }> = [];
+    for (let i = 0; i < firstWeekday; i++) {
+      cells.push({ day: null, dateStr: `empty-${i}` });
+    }
+    for (let d = 1; d <= daysInMonth; d++) {
+      const mStr = String(month + 1).padStart(2, "0");
+      const dStr = String(d).padStart(2, "0");
+      cells.push({ day: d, dateStr: `${year}-${mStr}-${dStr}` });
+    }
+    return {
+      monthLabel: now.toLocaleDateString("pt-BR", {
+        month: "long",
+        year: "numeric",
+      }),
+      cells,
+    };
+  }, []);
+
+  return (
+    <div className="h-full overflow-y-auto bg-[var(--bg-canvas)] px-4 py-6 text-[var(--ink-primary)] sm:px-8">
+      <div className="mx-auto max-w-6xl space-y-5">
+        <div className="ciro-reveal ciro-reveal-1 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="font-editorial text-2xl font-medium text-[var(--ink-primary)] sm:text-3xl">
+              Tarefas
+            </h1>
+            <p className="text-xs text-[var(--ink-secondary)]">
+              Visualize em Lista, Quadro Kanban ou Calendário.
+            </p>
+          </div>
+          <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-xs">
+            <button
+              type="button"
+              onClick={() => setViewMode("list")}
+              className={`flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition ${
+                viewMode === "list"
+                  ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              <List aria-hidden={true} className="h-3.5 w-3.5" />
+              <span>Lista</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("kanban")}
+              className={`flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition ${
+                viewMode === "kanban"
+                  ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              <Columns3 aria-hidden={true} className="h-3.5 w-3.5" />
+              <span>Kanban</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("calendar")}
+              className={`flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition ${
+                viewMode === "calendar"
+                  ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              <Calendar aria-hidden={true} className="h-3.5 w-3.5" />
+              <span>Calendário</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Add Task */}
+        <form
+          onSubmit={handleAdd}
+          className="ciro-reveal ciro-reveal-2 space-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4"
+        >
+          <div className="grid gap-2.5 sm:grid-cols-5">
+            <input
+              type="text"
+              required
+              placeholder="Ex.: Enviar relatório"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              className="min-h-[42px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] sm:col-span-2"
+            />
+            <select
+              value={priority}
+              onChange={(e) => setPriority(e.target.value as TaskPriority)}
+              className="min-h-[42px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
+            >
+              <option value="low">Prioridade Baixa</option>
+              <option value="medium">Prioridade Média</option>
+              <option value="high">Prioridade Alta</option>
+            </select>
+            <input
+              type="date"
+              value={dueDate}
+              onChange={(e) => setDueDate(e.target.value)}
+              className="min-h-[42px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
+            />
+            <button
+              type="submit"
+              className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
+            >
+              <Plus aria-hidden={true} className="h-3.5 w-3.5" />
+              <span>Criar Tarefa</span>
+            </button>
+          </div>
+          <p className="text-[11px] leading-snug text-[var(--ink-muted)]">
+            Ex.: Enviar relatório, marcar consulta, revisar apresentação.
+          </p>
+        </form>
+
+        {viewMode === "list" && (
+          <div className="ciro-reveal ciro-reveal-3 space-y-2">
+            {tasks.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-8 text-center text-xs text-[var(--ink-secondary)]">
+                Nenhuma tarefa cadastrada ainda. Crie sua primeira tarefa acima.
+              </div>
+            ) : (
+              tasks.map((t) => (
+                <div
+                  key={t.id}
+                  className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setStatus(t.id, t.status === "done" ? "todo" : "done")
+                      }
+                      aria-label={
+                        t.status === "done"
+                          ? `Reabrir tarefa ${t.title}`
+                          : `Concluir tarefa ${t.title}`
+                      }
+                      className="text-[var(--sage-ink)]"
+                    >
+                      {t.status === "done" ? (
+                        <CheckCircle2 aria-hidden={true} className="h-5 w-5" />
+                      ) : (
+                        <Circle
+                          aria-hidden={true}
+                          className="h-5 w-5 text-[var(--ink-muted)] hover:text-[var(--sage-ink)]"
+                        />
+                      )}
+                    </button>
+                    <div className="min-w-0">
+                      <div
+                        className={`truncate text-sm font-semibold ${
+                          t.status === "done"
+                            ? "text-[var(--ink-muted)] line-through"
+                            : "text-[var(--ink-primary)]"
+                        }`}
+                      >
+                        {t.title}
+                      </div>
+                      {t.dueDate && (
+                        <div className="text-xs tabular-nums text-[var(--ink-secondary)]">
+                          Prazo: {t.dueDate}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`rounded-md border px-2.5 py-0.5 text-[11px] font-semibold ${PRIORITY_BADGE[t.priority]}`}
+                    >
+                      {PRIORITY_LABEL[t.priority]}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => removeTask(t.id)}
+                      aria-label={`Excluir tarefa ${t.title}`}
+                      className="rounded-lg p-1.5 text-[var(--ink-secondary)] hover:bg-[var(--clay-bg)] hover:text-[var(--clay-ink)]"
+                    >
+                      <Trash2 aria-hidden={true} className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {viewMode === "kanban" && (
+          <div className="ciro-reveal ciro-reveal-3 grid gap-4 md:grid-cols-3">
+            {(
+              [
+                ["todo", "A Fazer"],
+                ["in_progress", "Em Andamento"],
+                ["done", "Concluídas"],
+              ] as const
+            ).map(([colStatus, colLabel]) => {
+              const colTasks = tasks.filter((t) => t.status === colStatus);
+              return (
+                <div
+                  key={colStatus}
+                  className="flex flex-col gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4"
+                >
+                  <div className="flex items-center justify-between px-1">
+                    <span className="font-editorial text-base font-medium text-[var(--ink-primary)]">
+                      {colLabel}
+                    </span>
+                    <span className="rounded-md bg-[var(--bg-subtle)] px-2 py-0.5 text-xs font-semibold tabular-nums text-[var(--ink-secondary)]">
+                      {colTasks.length}
+                    </span>
+                  </div>
+                  <div className="space-y-2.5">
+                    {colTasks.length === 0 ? (
+                      <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 text-center text-xs text-[var(--ink-muted)]">
+                        Vazio
+                      </div>
+                    ) : (
+                      colTasks.map((t) => (
+                        <div
+                          key={t.id}
+                          className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="text-sm font-semibold text-[var(--ink-primary)]">
+                              {t.title}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => removeTask(t.id)}
+                              aria-label={`Excluir tarefa ${t.title}`}
+                              className="rounded p-1 text-[var(--ink-secondary)] hover:text-[var(--clay-ink)]"
+                            >
+                              <Trash2
+                                aria-hidden={true}
+                                className="h-3.5 w-3.5"
+                              />
+                            </button>
+                          </div>
+                          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                            <span
+                              className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${PRIORITY_BADGE[t.priority]}`}
+                            >
+                              {PRIORITY_LABEL[t.priority]}
+                            </span>
+                            {t.dueDate && (
+                              <span className="text-xs tabular-nums text-[var(--ink-secondary)]">
+                                {t.dueDate}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-3 flex flex-wrap gap-1.5">
+                            {(["todo", "in_progress", "done"] as const)
+                              .filter((s) => s !== colStatus)
+                              .map((next) => (
+                                <button
+                                  key={next}
+                                  type="button"
+                                  onClick={() => setStatus(t.id, next)}
+                                  className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                                >
+                                  {next === "todo"
+                                    ? "Mover p/ A fazer"
+                                    : next === "in_progress"
+                                      ? "Em andamento"
+                                      : "Concluir"}
+                                </button>
+                              ))}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {viewMode === "calendar" && (
+          <div className="ciro-reveal ciro-reveal-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+            <h2 className="mb-4 font-editorial text-lg font-medium capitalize text-[var(--ink-primary)]">
+              {calendarDays.monthLabel}
+            </h2>
+            <div className="grid grid-cols-7 gap-2 text-center text-xs text-[var(--ink-secondary)]">
+              {["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"].map((d) => (
+                <div key={d} className="py-1 font-semibold">
+                  {d}
+                </div>
+              ))}
+              {calendarDays.cells.map((cell) => {
+                if (!cell.day) {
+                  return <div key={cell.dateStr} className="min-h-[76px]" />;
+                }
+                const dayTasks = tasks.filter(
+                  (t) => t.dueDate === cell.dateStr
+                );
+                return (
+                  <div
+                    key={cell.dateStr}
+                    className="flex min-h-[76px] flex-col rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 text-left"
+                  >
+                    <span className="text-[11px] font-semibold tabular-nums text-[var(--ink-secondary)]">
+                      {cell.day}
+                    </span>
+                    <div className="mt-1 space-y-1">
+                      {dayTasks.map((t) => (
+                        <div
+                          key={t.id}
+                          className="truncate rounded bg-[var(--sage-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--sage-ink)]"
+                        >
+                          {t.title}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

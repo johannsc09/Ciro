@@ -1,0 +1,18 @@
+{
+  "name": "Ciro: Assistente Pessoal",
+  "short_name": "Ciro",
+  "description": "Seu assistente pessoal para finanças, resoluções, hábitos, tarefas, lembretes, dieta e diário em uma única conversa.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F2ECE1",
+  "theme_color": "#F2ECE1",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/ciro-favicon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
