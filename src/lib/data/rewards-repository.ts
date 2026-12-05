@@ -19,16 +19,21 @@ import { isSupabaseConfigured, LOCAL_DEMO_USER_ID } from "@/lib/supabase/config"
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { readLocalStore, updateLocalStore } from "./local-store";
 import {
+  ANTI_FARM_RULES,
   buildHabitLogSourceKey,
   buildMilestoneSourceKey,
   buildModuleUseSourceKey,
   buildResolutionSourceKey,
   buildRewardsOverview,
   buildTaskSourceKey,
+  computeAwardableTaskPoints,
   computeMilestoneMetrics,
   getCosmeticsEarnedByMilestones,
   getTodaySaoPauloKey,
+  isHabitLogEligibleForRewards,
+  isResolutionNodeSubstantive,
   isRewardReadyToRedeem,
+  isTaskMatureForRewards,
   MILESTONE_DEFINITIONS,
   pointsForResolutionNode,
   pointsForTask,
@@ -55,6 +60,13 @@ async function getDb() {
   return supabase;
 }
 
+export interface PrefetchedRewardsTables {
+  rewardsRes: { data: any[] | null; error: unknown };
+  eventsRes: { data: any[] | null; error: unknown };
+  redemptionsRes: { data: any[] | null; error: unknown };
+  cosmeticsRes: { data: any[] | null; error: unknown };
+}
+
 interface ReconcileContext {
   tasks: TaskItem[];
   habits: Habit[];
@@ -62,6 +74,7 @@ interface ReconcileContext {
   resolutionBoards: ResolutionBoard[];
   resolutionNodes: ResolutionNode[];
   equippedCosmetics?: EquippedCosmetics;
+  prefetched?: PrefetchedRewardsTables;
 }
 
 interface PendingRewardEvent {
@@ -74,29 +87,50 @@ interface PendingRewardEvent {
 }
 
 function collectMissingGoalEvents(
-  existingKeys: Set<string>,
+  existingEvents: RewardEvent[],
   ctx: ReconcileContext
 ): PendingRewardEvent[] {
+  const existingKeys = new Set(existingEvents.map((e) => e.sourceKey));
   const missing: PendingRewardEvent[] = [];
   const habitNameById = new Map(ctx.habits.map((h) => [h.id, h.name]));
+
+  // Controle de teto diário de pontos de tarefas (100 pts/dia) também no crédito retroativo
+  const taskPointsByDay = new Map<string, number>();
+  for (const ev of existingEvents) {
+    if (ev.sourceType !== "task") continue;
+    taskPointsByDay.set(
+      ev.occurredDate,
+      (taskPointsByDay.get(ev.occurredDate) ?? 0) + ev.points
+    );
+  }
 
   for (const task of ctx.tasks) {
     if (task.status !== "done") continue;
     const key = buildTaskSourceKey(task.id);
     if (existingKeys.has(key)) continue;
+    if (!isTaskMatureForRewards(task)) continue;
+
+    const dk = toSaoPauloDateKey(task.updatedAt || task.createdAt);
+    const used = taskPointsByDay.get(dk) ?? 0;
+    const remaining = Math.max(0, ANTI_FARM_RULES.dailyTaskPointsCap - used);
+    if (remaining <= 0) continue;
+
+    const pts = Math.min(pointsForTask(task.priority), remaining);
+    taskPointsByDay.set(dk, used + pts);
     missing.push({
       sourceKey: key,
       sourceType: "task",
       sourceId: task.id,
       title: `Tarefa: ${task.title}`,
-      points: pointsForTask(task.priority),
-      occurredDate: toSaoPauloDateKey(task.updatedAt || task.createdAt),
+      points: pts,
+      occurredDate: dk,
     });
   }
 
   for (const log of ctx.habitLogs) {
     const key = buildHabitLogSourceKey(log.habitId, log.completedDate);
     if (existingKeys.has(key)) continue;
+    if (!isHabitLogEligibleForRewards(log)) continue;
     const hName = habitNameById.get(log.habitId) || "Hábito";
     missing.push({
       sourceKey: key,
@@ -112,6 +146,9 @@ function collectMissingGoalEvents(
     if (!node.completed) continue;
     const key = buildResolutionSourceKey(node.id);
     if (existingKeys.has(key)) continue;
+    if (!isResolutionNodeSubstantive(node, ctx.resolutionNodes).eligible) {
+      continue;
+    }
     missing.push({
       sourceKey: key,
       sourceType: node.kind === "main" ? "resolution_main" : "resolution_sub",
@@ -247,18 +284,58 @@ export async function syncTaskReward(
   task: TaskItem
 ): Promise<void> {
   const key = buildTaskSourceKey(task.id);
-  if (task.status === "done") {
-    await upsertRewardEvent(userId, {
-      sourceKey: key,
-      sourceType: "task",
-      sourceId: task.id,
-      title: `Tarefa: ${task.title}`,
-      points: pointsForTask(task.priority),
-      occurredDate: toSaoPauloDateKey(task.updatedAt || task.createdAt),
-    });
-  } else {
+  if (task.status !== "done") {
     await deleteRewardEventBySourceKey(userId, key);
+    return;
   }
+
+  const dateKey = toSaoPauloDateKey(task.updatedAt || task.createdAt);
+  let dayEvents: RewardEvent[] = [];
+
+  if (isLocalMode(userId)) {
+    const store = readLocalStore();
+    dayEvents = (store.rewardEvents ?? []).filter(
+      (e) => e.sourceType === "task" && e.occurredDate === dateKey
+    );
+  } else {
+    try {
+      const supabase = await getDb();
+      const { data } = await supabase
+        .from("reward_events")
+        .select("*")
+        .eq("user_id", userId)
+        .eq("source_type", "task")
+        .eq("occurred_date", dateKey);
+      dayEvents = (data ?? []).map((e) => ({
+        id: e.id,
+        userId: e.user_id,
+        sourceKey: e.source_key,
+        sourceType: "task" as const,
+        sourceId: e.source_id ?? null,
+        title: e.title,
+        points: Number(e.points ?? 0),
+        occurredDate: e.occurred_date,
+        createdAt: e.created_at,
+      }));
+    } catch {
+      dayEvents = [];
+    }
+  }
+
+  const award = computeAwardableTaskPoints(task, dayEvents, dateKey);
+  if (award.points <= 0) {
+    await deleteRewardEventBySourceKey(userId, key);
+    return;
+  }
+
+  await upsertRewardEvent(userId, {
+    sourceKey: key,
+    sourceType: "task",
+    sourceId: task.id,
+    title: `Tarefa: ${task.title}`,
+    points: award.points,
+    occurredDate: dateKey,
+  });
 }
 
 export async function syncHabitLogReward(
@@ -269,18 +346,25 @@ export async function syncHabitLogReward(
   completed: boolean
 ): Promise<void> {
   const key = buildHabitLogSourceKey(habitId, dateKey);
-  if (completed) {
-    await upsertRewardEvent(userId, {
-      sourceKey: key,
-      sourceType: "habit",
-      sourceId: habitId,
-      title: `Hábito: ${habitName || "Check-in"}`,
-      points: REWARD_POINTS.habitCheckin,
-      occurredDate: dateKey,
-    });
-  } else {
+  if (!completed) {
     await deleteRewardEventBySourceKey(userId, key);
+    return;
   }
+  const eligible = isHabitLogEligibleForRewards({
+    completedDate: dateKey,
+    createdAt: new Date().toISOString(),
+  });
+  if (!eligible) {
+    return;
+  }
+  await upsertRewardEvent(userId, {
+    sourceKey: key,
+    sourceType: "habit",
+    sourceId: habitId,
+    title: `Hábito: ${habitName || "Check-in"}`,
+    points: REWARD_POINTS.habitCheckin,
+    occurredDate: dateKey,
+  });
 }
 
 export async function syncResolutionNodeReward(
@@ -288,21 +372,64 @@ export async function syncResolutionNodeReward(
   node: ResolutionNode
 ): Promise<void> {
   const key = buildResolutionSourceKey(node.id);
-  if (node.completed) {
-    await upsertRewardEvent(userId, {
-      sourceKey: key,
-      sourceType: node.kind === "main" ? "resolution_main" : "resolution_sub",
-      sourceId: node.id,
-      title:
-        node.kind === "main"
-          ? `Meta Principal: ${node.title}`
-          : `Sub-meta: ${node.title}`,
-      points: pointsForResolutionNode(node.kind),
-      occurredDate: toSaoPauloDateKey(node.updatedAt || node.createdAt),
-    });
-  } else {
+  if (!node.completed) {
     await deleteRewardEventBySourceKey(userId, key);
+    return;
   }
+
+  let boardNodes: ResolutionNode[] = [node];
+  if (node.kind === "main") {
+    if (isLocalMode(userId)) {
+      const store = readLocalStore();
+      boardNodes = (store.resolutionNodes ?? []).filter(
+        (n) => n.boardId === node.boardId
+      );
+    } else {
+      try {
+        const supabase = await getDb();
+        const { data } = await supabase
+          .from("resolution_nodes")
+          .select("*")
+          .eq("user_id", userId)
+          .eq("board_id", node.boardId);
+        boardNodes = (data ?? []).map((n) => ({
+          id: n.id,
+          userId: n.user_id,
+          boardId: n.board_id,
+          title: n.title,
+          notes: n.notes ?? "",
+          kind: n.kind === "sub" ? "sub" : "main",
+          category: n.category ?? "Pessoal",
+          color: n.color ?? "emerald",
+          x: Number(n.x ?? 200),
+          y: Number(n.y ?? 160),
+          width: Number(n.width ?? 260),
+          height: Number(n.height ?? 140),
+          completed: Boolean(n.completed),
+          createdAt: n.created_at,
+          updatedAt: n.updated_at,
+        }));
+      } catch {
+        boardNodes = [node];
+      }
+    }
+    if (!isResolutionNodeSubstantive(node, boardNodes).eligible) {
+      await deleteRewardEventBySourceKey(userId, key);
+      return;
+    }
+  }
+
+  await upsertRewardEvent(userId, {
+    sourceKey: key,
+    sourceType: node.kind === "main" ? "resolution_main" : "resolution_sub",
+    sourceId: node.id,
+    title:
+      node.kind === "main"
+        ? `Meta Principal: ${node.title}`
+        : `Sub-meta: ${node.title}`,
+    points: pointsForResolutionNode(node.kind),
+    occurredDate: toSaoPauloDateKey(node.updatedAt || node.createdAt),
+  });
 }
 
 export async function recordModulePresenceBonus(
@@ -334,7 +461,7 @@ export async function getRewardsOverviewFromContext(
 
       const now = new Date().toISOString();
       const existingKeys = new Set(store.rewardEvents.map((e) => e.sourceKey));
-      const missingGoals = collectMissingGoalEvents(existingKeys, ctx);
+      const missingGoals = collectMissingGoalEvents(store.rewardEvents, ctx);
       for (const ev of missingGoals) {
         existingKeys.add(ev.sourceKey);
         store.rewardEvents.unshift({
@@ -413,32 +540,38 @@ export async function getRewardsOverviewFromContext(
   }
 
   const supabase = await getDb();
-  const [rewardsRes, eventsRes, redemptionsRes, cosmeticsRes] =
-    await Promise.all([
-      supabase
-        .from("user_rewards")
-        .select("*")
-        .eq("user_id", userId)
-        .order("created_at", { ascending: false }),
-      supabase
-        .from("reward_events")
-        .select("*")
-        .eq("user_id", userId)
-        .order("occurred_date", { ascending: false })
-        .order("created_at", { ascending: false })
-        .limit(800),
-      supabase
-        .from("reward_redemptions")
-        .select("*")
-        .eq("user_id", userId)
-        .order("redeemed_at", { ascending: false })
-        .limit(200),
-      supabase
-        .from("user_cosmetics")
-        .select("*")
-        .eq("user_id", userId)
-        .order("unlocked_at", { ascending: false }),
-    ]);
+  const [rewardsRes, eventsRes, redemptionsRes, cosmeticsRes] = ctx.prefetched
+    ? [
+        ctx.prefetched.rewardsRes,
+        ctx.prefetched.eventsRes,
+        ctx.prefetched.redemptionsRes,
+        ctx.prefetched.cosmeticsRes,
+      ]
+    : await Promise.all([
+        supabase
+          .from("user_rewards")
+          .select("*")
+          .eq("user_id", userId)
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("reward_events")
+          .select("*")
+          .eq("user_id", userId)
+          .order("occurred_date", { ascending: false })
+          .order("created_at", { ascending: false })
+          .limit(800),
+        supabase
+          .from("reward_redemptions")
+          .select("*")
+          .eq("user_id", userId)
+          .order("redeemed_at", { ascending: false })
+          .limit(200),
+        supabase
+          .from("user_cosmetics")
+          .select("*")
+          .eq("user_id", userId)
+          .order("unlocked_at", { ascending: false }),
+      ]);
 
   const tablesReady =
     !rewardsRes.error &&
@@ -502,9 +635,9 @@ export async function getRewardsOverviewFromContext(
       unlockedAt: c.unlocked_at,
     }));
 
-  // Reconciliação retroativa idempotente (garante crédito total do histórico)
+  // Reconciliação retroativa idempotente (garante crédito total do histórico elegível)
   const existingKeys = new Set(events.map((e) => e.sourceKey));
-  const missingGoals = collectMissingGoalEvents(existingKeys, ctx);
+  const missingGoals = collectMissingGoalEvents(events, ctx);
   const nowIso = new Date().toISOString();
 
   if (missingGoals.length > 0) {

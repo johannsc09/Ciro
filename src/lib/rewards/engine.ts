@@ -32,6 +32,16 @@ export const REWARD_POINTS = {
   moduleUse: 5,
 } as const;
 
+export const ANTI_FARM_RULES = {
+  taskMinMaturityMs: 2 * 60 * 1000, // 2 minutos entre criação e conclusão
+  dailyTaskPointsCap: 100, // Máximo de 100 pts/dia somando tarefas
+  maxHighTasksPerDayForCosmetics: 3, // Máximo de 3 tarefas Alta por dia contando para cosméticos
+  resolutionMainMinMaturityMs: 15 * 60 * 1000, // 15 minutos de maturidade para Meta Principal
+  resolutionMainMinSubGoals: 2, // Mínimo de 2 sub-metas concluídas para Meta Principal
+  resolutionBoardMinNodes: 3, // Mínimo de 3 nós para quadro contar como 100% concluído
+  habitCheckinGraceDays: 1, // Check-in conta se registrado no próprio dia ou no dia seguinte (ontem)
+} as const;
+
 export type PresenceModuleKey =
   | "finances"
   | "diet"
@@ -145,10 +155,119 @@ export function shiftDateKey(dateKey: string, deltaDays: number): string {
   return dt.toISOString().slice(0, 10);
 }
 
-export function computeBestHabitStreakEver(logs: HabitLog[]): number {
+export function diffDateKeysInDays(laterKey: string, earlierKey: string): number {
+  const [y1, m1, d1] = laterKey.split("-").map(Number);
+  const [y2, m2, d2] = earlierKey.split("-").map(Number);
+  const t1 = Date.UTC(y1, m1 - 1, d1);
+  const t2 = Date.UTC(y2, m2 - 1, d2);
+  return Math.round((t1 - t2) / (24 * 60 * 60 * 1000));
+}
+
+export function isFutureDateKey(
+  dateKey: string,
+  todayKey = getTodaySaoPauloKey()
+): boolean {
+  return dateKey > todayKey;
+}
+
+/**
+ * Um check-in de hábito só pontua e conta para cosméticos se foi registrado
+ * no próprio dia ou no dia seguinte (janela de 1 dia de tolerância), nunca
+ * para datas futuras nem "pintando" dias antigos no calendário.
+ */
+export function isHabitLogEligibleForRewards(
+  log: Pick<HabitLog, "completedDate" | "createdAt">,
+  todayKey = getTodaySaoPauloKey()
+): boolean {
+  if (!log.completedDate || isFutureDateKey(log.completedDate, todayKey)) {
+    return false;
+  }
+  const loggedOnDate = toSaoPauloDateKey(log.createdAt);
+  const delta = diffDateKeysInDays(loggedOnDate, log.completedDate);
+  return delta >= 0 && delta <= ANTI_FARM_RULES.habitCheckinGraceDays;
+}
+
+export function isTaskMatureForRewards(
+  task: Pick<TaskItem, "createdAt" | "updatedAt">,
+  referenceNowMs?: number
+): boolean {
+  const createdMs = new Date(task.createdAt).getTime();
+  const completedMs = referenceNowMs ?? new Date(task.updatedAt || task.createdAt).getTime();
+  if (Number.isNaN(createdMs) || Number.isNaN(completedMs)) return true;
+  return completedMs - createdMs >= ANTI_FARM_RULES.taskMinMaturityMs;
+}
+
+export function getTaskDailyPointsUsed(
+  events: RewardEvent[],
+  dateKey: string,
+  excludeSourceKey?: string
+): number {
+  let total = 0;
+  for (const ev of events) {
+    if (ev.sourceType !== "task") continue;
+    if (ev.occurredDate !== dateKey) continue;
+    if (excludeSourceKey && ev.sourceKey === excludeSourceKey) continue;
+    total += ev.points;
+  }
+  return total;
+}
+
+export function computeAwardableTaskPoints(
+  task: Pick<TaskItem, "id" | "priority" | "createdAt" | "updatedAt">,
+  existingEvents: RewardEvent[],
+  dateKey = toSaoPauloDateKey(task.updatedAt || task.createdAt),
+  referenceNowMs?: number
+): { points: number; reason?: "immature" | "daily_cap" } {
+  if (!isTaskMatureForRewards(task, referenceNowMs)) {
+    return { points: 0, reason: "immature" };
+  }
+  const base = pointsForTask(task.priority);
+  const used = getTaskDailyPointsUsed(
+    existingEvents,
+    dateKey,
+    buildTaskSourceKey(task.id)
+  );
+  const remaining = Math.max(0, ANTI_FARM_RULES.dailyTaskPointsCap - used);
+  if (remaining <= 0) {
+    return { points: 0, reason: "daily_cap" };
+  }
+  return { points: Math.min(base, remaining) };
+}
+
+export function isResolutionNodeSubstantive(
+  node: ResolutionNode,
+  allNodes: ResolutionNode[],
+  referenceNowMs?: number
+): { eligible: boolean; reason?: "immature" | "needs_subgoals" } {
+  if (node.kind === "sub") {
+    return { eligible: true };
+  }
+  const createdMs = new Date(node.createdAt).getTime();
+  const completedMs = referenceNowMs ?? new Date(node.updatedAt || node.createdAt).getTime();
+  if (
+    !Number.isNaN(createdMs) &&
+    !Number.isNaN(completedMs) &&
+    completedMs - createdMs < ANTI_FARM_RULES.resolutionMainMinMaturityMs
+  ) {
+    return { eligible: false, reason: "immature" };
+  }
+  const completedSubsInBoard = allNodes.filter(
+    (n) => n.boardId === node.boardId && n.kind === "sub" && n.completed
+  ).length;
+  if (completedSubsInBoard < ANTI_FARM_RULES.resolutionMainMinSubGoals) {
+    return { eligible: false, reason: "needs_subgoals" };
+  }
+  return { eligible: true };
+}
+
+export function computeBestHabitStreakEver(
+  logs: HabitLog[],
+  onlyEligible = true
+): number {
   const datesByHabit = new Map<string, Set<string>>();
   for (const log of logs) {
     if (!log.completedDate) continue;
+    if (onlyEligible && !isHabitLogEligibleForRewards(log)) continue;
     let set = datesByHabit.get(log.habitId);
     if (!set) {
       set = new Set<string>();
@@ -345,34 +464,67 @@ export function computeMilestoneMetrics(params: {
   resolutionNodes: ResolutionNode[];
   events: RewardEvent[];
 }): MilestoneMetrics {
-  const completedTasks = params.tasks.filter((t) => t.status === "done").length;
-  const completedHighTasks = params.tasks.filter(
-    (t) => t.status === "done" && t.priority === "high"
-  ).length;
-  const completedResolutions = params.resolutionNodes.filter(
-    (n) => n.completed
+  const matureDoneTasks = params.tasks.filter(
+    (t) => t.status === "done" && isTaskMatureForRewards(t)
+  );
+  const completedTasks = matureDoneTasks.length;
+
+  // Limita tarefas de prioridade Alta elegíveis para cosméticos a no máximo 3 por dia
+  const highTasksByDay = new Map<string, number>();
+  for (const t of matureDoneTasks) {
+    if (t.priority !== "high") continue;
+    const dk = toSaoPauloDateKey(t.updatedAt || t.createdAt);
+    const curr = highTasksByDay.get(dk) ?? 0;
+    if (curr < ANTI_FARM_RULES.maxHighTasksPerDayForCosmetics) {
+      highTasksByDay.set(dk, curr + 1);
+    }
+  }
+  let completedHighTasks = 0;
+  for (const count of highTasksByDay.values()) {
+    completedHighTasks += count;
+  }
+
+  const completedSubResolutions = params.resolutionNodes.filter(
+    (n) => n.completed && n.kind === "sub"
   ).length;
   const completedMainResolutions = params.resolutionNodes.filter(
-    (n) => n.completed && n.kind === "main"
+    (n) =>
+      n.completed &&
+      n.kind === "main" &&
+      isResolutionNodeSubstantive(n, params.resolutionNodes).eligible
   ).length;
+  const completedResolutions =
+    completedSubResolutions + completedMainResolutions;
 
   let completedBoardsCount = 0;
   for (const board of params.resolutionBoards) {
     const boardNodes = params.resolutionNodes.filter(
       (n) => n.boardId === board.id
     );
-    if (boardNodes.length > 0 && boardNodes.every((n) => n.completed)) {
+    const hasEnoughNodes =
+      boardNodes.length >= ANTI_FARM_RULES.resolutionBoardMinNodes;
+    const allCompleted =
+      boardNodes.length > 0 && boardNodes.every((n) => n.completed);
+    const hasMatureMain = boardNodes.some(
+      (n) =>
+        n.kind === "main" &&
+        isResolutionNodeSubstantive(n, params.resolutionNodes).eligible
+    );
+    if (hasEnoughNodes && allCompleted && hasMatureMain) {
       completedBoardsCount += 1;
     }
   }
 
-  const bestHabitStreak = computeBestHabitStreakEver(params.habitLogs);
+  const eligibleHabitLogs = params.habitLogs.filter((l) =>
+    isHabitLogEligibleForRewards(l)
+  );
+  const bestHabitStreak = computeBestHabitStreakEver(eligibleHabitLogs, false);
   const bestAppStreak = computeBestAppStreakEver(params.events);
   const maxModulesInOneDay = computeMaxModulesInOneDay(params.events);
 
   return {
     completedGoalsTotal:
-      completedTasks + params.habitLogs.length + completedResolutions,
+      completedTasks + eligibleHabitLogs.length + completedResolutions,
     completedTasks,
     completedHighTasks,
     completedResolutions,

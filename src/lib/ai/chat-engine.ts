@@ -3,7 +3,7 @@ import type { MealType, ToolActionCard } from "@/types/domain";
 import { isGeminiConfigured } from "@/lib/supabase/config";
 import { getLastInteractionId, getPromptContext } from "@/lib/data/repository";
 import { buildTonySystemPrompt } from "./system-prompt";
-import { createInteractionWithFallback } from "./models";
+import { CHAT_MODEL_CHAIN, createInteractionWithFallback } from "./models";
 import {
   executeTool,
   getInteractionsTools,
@@ -94,24 +94,81 @@ export async function runTonyChatTurn(
 
   const actionCards: ToolActionCard[] = [];
 
-  const firstTurn = await createInteractionWithFallback(
-    client,
-    (model, isFallback) => ({
-      model,
-      input: [{ type: "user_input", content: inputParts }],
-      tools,
-      system_instruction: systemInstruction,
-      ...(!isFallback && previousInteractionId
-        ? { previous_interaction_id: previousInteractionId }
-        : {}),
-    })
-  );
+  let firstTurn;
+  if (previousInteractionId) {
+    try {
+      firstTurn = await createInteractionWithFallback(
+        client,
+        (model) => ({
+          model,
+          input: [{ type: "user_input", content: inputParts }],
+          tools,
+          system_instruction: systemInstruction,
+          previous_interaction_id: previousInteractionId,
+        }),
+        [CHAT_MODEL_CHAIN[0]]
+      );
+    } catch (err) {
+      const status =
+        err && typeof err === "object"
+          ? (err as { status?: number }).status
+          : undefined;
+      const errName =
+        err && typeof err === "object"
+          ? String((err as { name?: string }).name ?? "")
+          : "";
+      const errMsg =
+        err && typeof err === "object"
+          ? String((err as { message?: string }).message ?? "").toLowerCase()
+          : "";
+      const isPrimaryUnavailable =
+        status === 429 ||
+        status === 500 ||
+        status === 502 ||
+        status === 503 ||
+        status === 504 ||
+        status === 408 ||
+        errName.includes("Abort") ||
+        errMsg.includes("timeout") ||
+        errMsg.includes("aborted") ||
+        errMsg.includes("overloaded") ||
+        errMsg.includes("high demand");
+
+      const retryChain = isPrimaryUnavailable
+        ? CHAT_MODEL_CHAIN.slice(1)
+        : CHAT_MODEL_CHAIN;
+
+      console.warn(
+        `[Ciro AI] Reiniciando turno sem previous_interaction_id (${retryChain.join(" -> ")})...`
+      );
+      firstTurn = await createInteractionWithFallback(
+        client,
+        (model) => ({
+          model,
+          input: [{ type: "user_input", content: inputParts }],
+          tools,
+          system_instruction: systemInstruction,
+        }),
+        retryChain
+      );
+    }
+  } else {
+    firstTurn = await createInteractionWithFallback(
+      client,
+      (model) => ({
+        model,
+        input: [{ type: "user_input", content: inputParts }],
+        tools,
+        system_instruction: systemInstruction,
+      })
+    );
+  }
 
   let interaction = firstTurn.interaction;
   const activeModel = firstTurn.model;
 
-  // Multi-turn tool-calling loop (up to 5 rounds)
-  for (let round = 0; round < 5; round++) {
+  // Multi-turn tool-calling loop (up to 6 rounds)
+  for (let round = 0; round < 6; round++) {
     const functionCalls = (interaction.steps ?? []).filter(
       (step) => step.type === "function_call"
     );
@@ -173,7 +230,7 @@ export async function runTonyChatTurn(
         previous_interaction_id: interaction.id,
       }),
       [activeModel],
-      15000
+      25000
     );
     interaction = nextTurn.interaction;
   }

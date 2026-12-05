@@ -22,27 +22,34 @@ import {
   deleteJournalEntry,
   deleteMeal,
   deleteReminder,
+  deleteResolutionBoard,
   deleteResolutionNode,
   deleteSavingsGoal,
   deleteSubscription,
   deleteTask,
   deleteTransaction,
+  deleteUserReward,
   equipUserCosmetics,
   findAndUpdateTaskByTitle,
   getOverview,
   logHabitByName,
+  purchaseRareCosmetic,
   redeemUserReward,
   setBillPayment,
+  toggleHabitForDate,
   updateCreditCard,
+  updateHabit,
   updateJournalEntry,
   updateMeal,
   updateReminder,
+  updateResolutionBoard,
   updateResolutionNode,
   updateSavingsGoal,
   updateSubscription,
   updateTask,
   updateTransaction,
   updateUserProfile,
+  updateUserReward,
   upsertCardInvoice,
   type ClearableModule,
 } from "@/lib/data/repository";
@@ -52,6 +59,7 @@ import {
   normalizeNodeRect,
 } from "@/lib/resolutions/layout";
 import { COSMETICS_CATALOG } from "@/lib/rewards/cosmetics";
+import { generateWeeklySummaryForUser } from "./weekly-summary";
 
 interface ToolSpec {
   name: string;
@@ -109,6 +117,24 @@ const TOOL_SPECS: ToolSpec[] = [
     },
   },
   {
+    name: "update_savings_goal_balance",
+    description:
+      "Adiciona, retira ou define o saldo de uma meta de economia existente (ex: 'guardei 300 reais na meta viagem', 'retirei 100 da reserva'). Executa imediatamente.",
+    parameters: {
+      type: "object",
+      properties: {
+        goal_name: { type: "string", description: "Nome ou trecho do nome da meta de economia." },
+        mode: {
+          type: "string",
+          enum: ["add", "subtract", "set"],
+          description: "'add' para somar ao saldo, 'subtract' para retirar e 'set' para definir o saldo exato.",
+        },
+        amount: { type: "number", description: "Valor em reais (número >= 0)." },
+      },
+      required: ["goal_name", "mode", "amount"],
+    },
+  },
+  {
     name: "add_subscription",
     description:
       "Registra uma conta fixa mensal/anual (valor único, ex: aluguel, internet) ou uma estimativa mensal para gastos picados (ex: moto R$ 80/mês, mercado R$ 600/mês).",
@@ -147,7 +173,8 @@ const TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: "create_credit_card",
-    description: "Cadastra um novo cartão de crédito com limite, dia de fechamento e dia de vencimento.",
+    description:
+      "Cadastra um novo cartão de crédito com limite, dia de fechamento, dia de vencimento, cor opcional e fatura inicial opcional.",
     parameters: {
       type: "object",
       properties: {
@@ -157,6 +184,19 @@ const TOOL_SPECS: ToolSpec[] = [
         credit_limit: { type: "number", description: "Limite do cartão em reais." },
         closing_day: { type: "number", description: "Dia de fechamento (1 a 31)." },
         due_day: { type: "number", description: "Dia de vencimento (1 a 31)." },
+        color: {
+          type: "string",
+          enum: ["amber", "emerald", "sky", "violet", "zinc"],
+          description: "Cor visual do cartão (opcional).",
+        },
+        initial_invoice_amount: {
+          type: "number",
+          description: "Valor opcional da fatura inicial já para registrar junto.",
+        },
+        initial_invoice_month: {
+          type: "string",
+          description: "Mês YYYY-MM da fatura inicial (opcional, padrão mês atual).",
+        },
       },
       required: ["name", "credit_limit", "closing_day", "due_day"],
     },
@@ -164,7 +204,7 @@ const TOOL_SPECS: ToolSpec[] = [
   {
     name: "update_card_invoice",
     description:
-      "Atualiza o valor ou status (paga/aberta) da fatura mensal de um cartão de crédito. Exige confirmed=true se estiver alterando uma fatura já existente.",
+      "Registra uma nova fatura mensal de cartão, marca como paga/aberta ou altera o valor. Criar fatura nova ou marcar como paga executa imediatamente; só exige confirmed=true para sobrescrever uma fatura já preenchida com outro valor.",
     parameters: {
       type: "object",
       properties: {
@@ -174,7 +214,7 @@ const TOOL_SPECS: ToolSpec[] = [
         paid: { type: "boolean", description: "true para paga, false para aberta (opcional)." },
         confirmed: {
           type: "boolean",
-          description: "Obrigatório ser true somente após o usuário confirmar explicitamente a alteração.",
+          description: "Necessário apenas se estiver sobrescrevendo o valor de uma fatura já existente.",
         },
       },
       required: ["card_name"],
@@ -183,7 +223,7 @@ const TOOL_SPECS: ToolSpec[] = [
   {
     name: "update_monthly_income",
     description:
-      "Atualiza a renda fixa mensal (salário/pró-labore) pessoal ou do negócio. Exige confirmação explícita do usuário (confirmed=true).",
+      "Define ou atualiza a renda fixa mensal (salário/pró-labore) pessoal ou do negócio. Configurar pela primeira vez (quando estava 0) executa imediatamente; alterar valor já cadastrado exige confirmed=true.",
     parameters: {
       type: "object",
       properties: {
@@ -191,10 +231,10 @@ const TOOL_SPECS: ToolSpec[] = [
         monthly_income_business: { type: "number", description: "Renda fixa mensal do negócio em reais." },
         confirmed: {
           type: "boolean",
-          description: "Deve ser true SOMENTE após o usuário confirmar explicitamente.",
+          description: "Obrigatório ser true ao alterar uma renda já cadastrada (> 0).",
         },
       },
-      required: ["confirmed"],
+      required: [],
     },
   },
   {
@@ -253,12 +293,14 @@ const TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: "log_habit",
-    description: "Marca um hábito como concluído hoje (ou data YYYY-MM-DD). Se não existir, cria automaticamente.",
+    description:
+      "Marca (ou desmarca) um hábito como concluído hoje (ou data YYYY-MM-DD). Se não existir e completed=true, cria automaticamente.",
     parameters: {
       type: "object",
       properties: {
         habit_name: { type: "string" },
-        date: { type: "string" },
+        date: { type: "string", description: "YYYY-MM-DD (opcional, padrão hoje)." },
+        completed: { type: "boolean", description: "true para marcar feito (padrão), false para desmarcar." },
       },
       required: ["habit_name"],
     },
@@ -309,7 +351,7 @@ const TOOL_SPECS: ToolSpec[] = [
   {
     name: "edit_record",
     description:
-      "Edita um registro existente de qualquer módulo do site (lançamento, conta fixa, meta, cartão, tarefa, lembrete, refeição ou nota). OBRIGATÓRIO: só envie confirmed=true depois que o usuário confirmar explicitamente a alteração.",
+      "Edita um registro existente de qualquer módulo do site (lançamento, conta fixa/estimativa, meta de economia, cartão, tarefa, lembrete, hábito, refeição, nota, resolução, quadro de resoluções ou recompensa). OBRIGATÓRIO: só envie confirmed=true depois que o usuário confirmar explicitamente a alteração.",
     parameters: {
       type: "object",
       properties: {
@@ -322,8 +364,12 @@ const TOOL_SPECS: ToolSpec[] = [
             "credit_card",
             "task",
             "reminder",
+            "habit",
             "meal",
             "journal",
+            "resolution_node",
+            "resolution_board",
+            "reward",
           ],
         },
         id: { type: "string", description: "ID do registro (se conhecido)." },
@@ -334,7 +380,7 @@ const TOOL_SPECS: ToolSpec[] = [
         updates: {
           type: "object",
           description:
-            "Campos a alterar (ex: amount, description, category, scope, type, name, billingDay, targetAmount, currentAmount, title, priority, status, dueDate, remindAt, completed, calories, content, mood).",
+            "Campos a alterar (ex: amount, description, category, scope, type, kind, billingCycle, billingDay, name, brand, color, creditLimit, closingDay, dueDay, targetAmount, currentAmount, title, priority, status, dueDate, remindAt, recurrence, completed, frequency, calories, content, mood, notes, costPoints, repeatable, pinned).",
         },
         confirmed: {
           type: "boolean",
@@ -364,6 +410,8 @@ const TOOL_SPECS: ToolSpec[] = [
             "meal",
             "journal",
             "resolution_node",
+            "resolution_board",
+            "reward",
           ],
         },
         id: { type: "string", description: "ID do registro (se conhecido)." },
@@ -409,6 +457,19 @@ const TOOL_SPECS: ToolSpec[] = [
     },
   },
   {
+    name: "create_resolution_board",
+    description:
+      "Cria um novo quadro (board) no mapa visual de Resoluções (ex: '2027', 'Carreira', 'Saúde').",
+    parameters: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "Título do novo quadro." },
+        description: { type: "string", description: "Descrição opcional do quadro." },
+      },
+      required: ["title"],
+    },
+  },
+  {
     name: "create_resolution",
     description:
       "Cria uma Meta Principal na aba Resoluções (mapa visual) e, opcionalmente, já cria e conecta sub-metas passo a passo apontando para ela.",
@@ -422,13 +483,62 @@ const TOOL_SPECS: ToolSpec[] = [
         title: { type: "string", description: "Título da Meta Principal." },
         notes: { type: "string", description: "Detalhes opcionais." },
         category: { type: "string", description: "Categoria (ex: Finanças, Carreira, Saúde, Pessoal)." },
+        layout: {
+          type: "string",
+          enum: ["chain", "star"],
+          description: "'chain' para passos em sequência (padrão) ou 'star' para todos apontando direto para a meta.",
+        },
         sub_goals: {
           type: "array",
           items: { type: "string" },
-          description: "Lista opcional de sub-metas em ordem cadenciada que serão conectadas por setas até a Meta Principal.",
+          description: "Lista opcional de sub-metas que serão conectadas por setas até a Meta Principal.",
         },
       },
       required: ["title"],
+    },
+  },
+  {
+    name: "add_resolution_subgoal",
+    description:
+      "Adiciona uma ou mais sub-metas a uma Meta Principal ou quadro já existente na aba Resoluções, posicionando sem sobreposição e conectando por setas.",
+    parameters: {
+      type: "object",
+      properties: {
+        parent_title_query: {
+          type: "string",
+          description: "Trecho do título da Meta Principal (ou nó de destino) à qual conectar as sub-metas.",
+        },
+        board_title: {
+          type: "string",
+          description: "Opcional: nome do quadro se quiser criar sub-metas soltas em um quadro específico.",
+        },
+        sub_goals: {
+          type: "array",
+          items: { type: "string" },
+          description: "Lista com os títulos das sub-metas a criar (1 ou mais).",
+        },
+        notes: { type: "string", description: "Detalhes opcionais (aplicado quando houver 1 sub-meta)." },
+        category: { type: "string", description: "Categoria opcional." },
+        layout: {
+          type: "string",
+          enum: ["chain", "star"],
+          description: "'chain' para encadear passos (padrão) ou 'star' para todos apontarem direto ao destino.",
+        },
+      },
+      required: ["sub_goals"],
+    },
+  },
+  {
+    name: "connect_resolution_nodes",
+    description:
+      "Conecta dois balões/metas existentes na aba Resoluções com uma seta direcional (origem -> destino).",
+    parameters: {
+      type: "object",
+      properties: {
+        source_query: { type: "string", description: "Trecho do título do balão de origem." },
+        target_query: { type: "string", description: "Trecho do título do balão de destino." },
+      },
+      required: ["source_query", "target_query"],
     },
   },
   {
@@ -481,6 +591,18 @@ const TOOL_SPECS: ToolSpec[] = [
     },
   },
   {
+    name: "purchase_ciro_cosmetic",
+    description:
+      "Compra e desbloqueia um cosmético raro do personagem Ciro usando Pontos de Ritmo disponíveis.",
+    parameters: {
+      type: "object",
+      properties: {
+        cosmetic_query: { type: "string", description: "Nome ou trecho do nome do cosmético a comprar." },
+      },
+      required: ["cosmetic_query"],
+    },
+  },
+  {
     name: "equip_ciro_cosmetic",
     description:
       "Equipa ou remove um cosmético já desbloqueado no personagem do Ciro (ex: Boina Editorial, Fone Studio, Cachecol Terracota, Armação Dourada).",
@@ -497,6 +619,45 @@ const TOOL_SPECS: ToolSpec[] = [
         },
       },
       required: ["cosmetic_query"],
+    },
+  },
+  {
+    name: "update_profile_preferences",
+    description:
+      "Atualiza preferências do usuário: nome preferido, tom de voz do Ciro (direto/equilibrado/acolhedor), Memória Pessoal do Ciro (acrescentar ou substituir) e metas diárias de dieta (calorias, proteína, carboidratos, gordura).",
+    parameters: {
+      type: "object",
+      properties: {
+        display_name: { type: "string", description: "Como o Ciro deve chamar o usuário." },
+        ai_tone: {
+          type: "string",
+          enum: ["direto", "equilibrado", "acolhedor"],
+          description: "Tom de voz das respostas do Ciro.",
+        },
+        append_memory: {
+          type: "string",
+          description: "Informação nova para acrescentar à Memória Pessoal do Ciro sem apagar o que já existe.",
+        },
+        ai_memory: {
+          type: "string",
+          description: "Substitui o texto completo da Memória Pessoal (use append_memory na maioria dos casos).",
+        },
+        daily_calorie_goal: { type: "number", description: "Meta diária de calorias (kcal)." },
+        daily_protein_goal: { type: "number", description: "Meta diária de proteína (g)." },
+        daily_carbs_goal: { type: "number", description: "Meta diária de carboidratos (g)." },
+        daily_fat_goal: { type: "number", description: "Meta diária de gorduras (g)." },
+      },
+      required: [],
+    },
+  },
+  {
+    name: "generate_weekly_summary",
+    description:
+      "Gera e salva um novo Resumo Semanal com base nos dados reais dos últimos 7 dias do usuário.",
+    parameters: {
+      type: "object",
+      properties: {},
+      required: [],
     },
   },
   {
@@ -589,6 +750,12 @@ const savingsGoalSchema = z.object({
   deadline: z.string().optional(),
 });
 
+const updateSavingsGoalBalanceSchema = z.object({
+  goal_name: z.string().min(1),
+  mode: z.enum(["add", "subtract", "set"]),
+  amount: z.coerce.number().nonnegative(),
+});
+
 const subscriptionSchema = z.object({
   scope: z.enum(["personal", "business"]).default("personal"),
   kind: z.enum(["fixed", "budget"]).default("fixed"),
@@ -612,6 +779,9 @@ const createCardSchema = z.object({
   credit_limit: z.coerce.number().nonnegative(),
   closing_day: z.coerce.number().int().min(1).max(31),
   due_day: z.coerce.number().int().min(1).max(31),
+  color: z.enum(["amber", "emerald", "sky", "violet", "zinc"]).default("amber"),
+  initial_invoice_amount: z.coerce.number().nonnegative().optional(),
+  initial_invoice_month: z.string().optional(),
 });
 
 const updateInvoiceSchema = z.object({
@@ -657,6 +827,7 @@ const createHabitSchema = z.object({
 const logHabitSchema = z.object({
   habit_name: z.string().min(1),
   date: z.string().optional(),
+  completed: z.boolean().default(true),
 });
 
 const logMealSchema = z.object({
@@ -693,8 +864,12 @@ const editRecordSchema = z.object({
     "credit_card",
     "task",
     "reminder",
+    "habit",
     "meal",
     "journal",
+    "resolution_node",
+    "resolution_board",
+    "reward",
   ]),
   id: z.string().optional(),
   search_query: z.string().optional(),
@@ -714,6 +889,8 @@ const deleteRecordSchema = z.object({
     "meal",
     "journal",
     "resolution_node",
+    "resolution_board",
+    "reward",
   ]),
   id: z.string().optional(),
   search_query: z.string().optional(),
@@ -772,17 +949,52 @@ const equipCosmeticToolSchema = z.object({
   equip: z.boolean().default(true),
 });
 
+const purchaseCosmeticToolSchema = z.object({
+  cosmetic_query: z.string().min(1),
+});
+
+const createResolutionBoardSchema = z.object({
+  title: z.string().min(1),
+  description: z.string().default(""),
+});
+
 const createResolutionSchema = z.object({
   board_title: z.string().optional(),
   title: z.string().min(1),
   notes: z.string().default(""),
   category: z.string().default("Pessoal"),
+  layout: z.enum(["chain", "star"]).default("chain"),
   sub_goals: z.array(z.string()).default([]),
+});
+
+const addResolutionSubgoalSchema = z.object({
+  parent_title_query: z.string().optional(),
+  board_title: z.string().optional(),
+  sub_goals: z.array(z.string().min(1)).min(1),
+  notes: z.string().default(""),
+  category: z.string().optional(),
+  layout: z.enum(["chain", "star"]).default("chain"),
+});
+
+const connectResolutionNodesSchema = z.object({
+  source_query: z.string().min(1),
+  target_query: z.string().min(1),
 });
 
 const toggleResolutionSchema = z.object({
   title_query: z.string().min(1),
   completed: z.boolean(),
+});
+
+const updateProfilePreferencesSchema = z.object({
+  display_name: z.string().optional(),
+  ai_tone: z.enum(["direto", "equilibrado", "acolhedor"]).optional(),
+  append_memory: z.string().optional(),
+  ai_memory: z.string().optional(),
+  daily_calorie_goal: z.coerce.number().positive().optional(),
+  daily_protein_goal: z.coerce.number().positive().optional(),
+  daily_carbs_goal: z.coerce.number().positive().optional(),
+  daily_fat_goal: z.coerce.number().positive().optional(),
 });
 
 export interface ToolExecutionContext {
@@ -870,6 +1082,55 @@ export async function executeTool(
       };
     }
 
+    case "update_savings_goal_balance": {
+      const parsed = updateSavingsGoalBalanceSchema.parse(rawArgs);
+      const overview = await getOverview(userId, {
+        storageMode: "local",
+        aiMode: "gemini",
+        authenticated: true,
+      });
+      const q = parsed.goal_name.trim().toLowerCase();
+      const target = overview.savingsGoals.find(
+        (g) =>
+          g.name.toLowerCase().includes(q) || q.includes(g.name.toLowerCase())
+      );
+      if (!target) {
+        return {
+          result: {
+            ok: false,
+            error: `Meta de economia "${parsed.goal_name}" não encontrada.`,
+          },
+        };
+      }
+      const patch =
+        parsed.mode === "set"
+          ? { currentAmount: parsed.amount }
+          : { addAmount: parsed.mode === "add" ? parsed.amount : -parsed.amount };
+      const updated = await updateSavingsGoal(userId, target.id, patch);
+      if (!updated) {
+        return { result: { ok: false, error: "Não foi possível atualizar a meta." } };
+      }
+      const modeLabel =
+        parsed.mode === "add"
+          ? `+ ${formatBRL(parsed.amount)}`
+          : parsed.mode === "subtract"
+            ? `- ${formatBRL(parsed.amount)}`
+            : `Saldo ${formatBRL(updated.currentAmount)}`;
+      return {
+        result: { ok: true, goal: updated },
+        actionCard: {
+          id: crypto.randomUUID(),
+          toolName: name,
+          module: "finances",
+          title: `Meta: ${updated.name}`,
+          subtitle: `Guardado: ${formatBRL(updated.currentAmount)} de ${formatBRL(updated.targetAmount)}`,
+          badge: modeLabel,
+          entityType: "savings_goal",
+          entityId: updated.id,
+        },
+      };
+    }
+
     case "add_subscription": {
       const parsed = subscriptionSchema.parse(rawArgs);
       const sub = await createSubscription(userId, {
@@ -944,40 +1205,44 @@ export async function executeTool(
         creditLimit: parsed.credit_limit,
         closingDay: parsed.closing_day,
         dueDay: parsed.due_day,
+        color: parsed.color,
       });
+      let initialInvoice = null;
+      if (parsed.initial_invoice_amount !== undefined) {
+        const mk = parsed.initial_invoice_month || currentMonthKeyBR();
+        initialInvoice = await upsertCardInvoice(userId, card.id, mk, {
+          amount: parsed.initial_invoice_amount,
+          paid: false,
+        });
+      }
       return {
-        result: { ok: true, card },
+        result: { ok: true, card, initialInvoice },
         actionCard: {
           id: crypto.randomUUID(),
           toolName: name,
           module: "finances",
           title: `Cartão: ${card.name}`,
-          subtitle: `Fecha dia ${card.closingDay} • Vence dia ${card.dueDay}`,
+          subtitle: initialInvoice
+            ? `Fecha dia ${card.closingDay} • Vence dia ${card.dueDay} • Fatura ${formatBRL(initialInvoice.amount)}`
+            : `Fecha dia ${card.closingDay} • Vence dia ${card.dueDay}`,
           badge: formatBRL(card.creditLimit),
-          entityType: "overview",
+          entityType: "credit_card",
+          entityId: card.id,
         },
       };
     }
 
     case "update_card_invoice": {
       const parsed = updateInvoiceSchema.parse(rawArgs);
-      if (!parsed.confirmed) {
-        return {
-          result: {
-            ok: false,
-            requires_confirmation: true,
-            message: `Peça confirmação ao usuário antes de alterar a fatura do cartão "${parsed.card_name}".`,
-          },
-        };
-      }
       const overview = await getOverview(userId, {
         storageMode: "local",
         aiMode: "gemini",
         authenticated: true,
       });
-      const q = parsed.card_name.toLowerCase();
-      const card = overview.creditCards.find((c) =>
-        c.name.toLowerCase().includes(q)
+      const q = parsed.card_name.trim().toLowerCase();
+      const card = overview.creditCards.find(
+        (c) =>
+          c.name.toLowerCase().includes(q) || q.includes(c.name.toLowerCase())
       );
       if (!card) {
         return {
@@ -988,9 +1253,34 @@ export async function executeTool(
         };
       }
       const mk = parsed.month_key || currentMonthKeyBR();
+      const existingInv = overview.cardInvoices.find(
+        (i) => i.cardId === card.id && i.monthKey === mk
+      );
+      const isOverwritingNonZeroAmount =
+        Boolean(existingInv && existingInv.amount > 0) &&
+        parsed.amount !== undefined &&
+        Math.abs(parsed.amount - (existingInv?.amount ?? 0)) > 0.009;
+
+      if (isOverwritingNonZeroAmount && !parsed.confirmed) {
+        return {
+          result: {
+            ok: false,
+            requires_confirmation: true,
+            existingAmount: existingInv?.amount,
+            message: `A fatura de ${mk} do cartão "${card.name}" já está em ${formatBRL(existingInv?.amount ?? 0)}. Peça confirmação ao usuário antes de sobrescrever para ${formatBRL(parsed.amount ?? 0)}.`,
+          },
+        };
+      }
+
       const inv = await upsertCardInvoice(userId, card.id, mk, {
-        amount: parsed.amount,
-        paid: parsed.paid,
+        amount:
+          parsed.amount !== undefined
+            ? parsed.amount
+            : (existingInv?.amount ?? 0),
+        paid:
+          parsed.paid !== undefined
+            ? parsed.paid
+            : Boolean(existingInv?.paid ?? false),
       });
       return {
         result: { ok: true, card: card.name, invoice: inv },
@@ -1008,13 +1298,40 @@ export async function executeTool(
 
     case "update_monthly_income": {
       const parsed = updateIncomeSchema.parse(rawArgs);
-      if (!parsed.confirmed) {
+      if (
+        parsed.monthly_income_personal === undefined &&
+        parsed.monthly_income_business === undefined
+      ) {
+        return {
+          result: {
+            ok: false,
+            error: "Informe ao menos a renda mensal pessoal ou do negócio.",
+          },
+        };
+      }
+      const overview = await getOverview(userId, {
+        storageMode: "local",
+        aiMode: "gemini",
+        authenticated: true,
+      });
+      const overwritingPersonal =
+        parsed.monthly_income_personal !== undefined &&
+        overview.profile.monthlyIncomePersonal > 0 &&
+        parsed.monthly_income_personal !== overview.profile.monthlyIncomePersonal;
+      const overwritingBusiness =
+        parsed.monthly_income_business !== undefined &&
+        overview.profile.monthlyIncomeBusiness > 0 &&
+        parsed.monthly_income_business !== overview.profile.monthlyIncomeBusiness;
+
+      if ((overwritingPersonal || overwritingBusiness) && !parsed.confirmed) {
         return {
           result: {
             ok: false,
             requires_confirmation: true,
+            currentPersonal: overview.profile.monthlyIncomePersonal,
+            currentBusiness: overview.profile.monthlyIncomeBusiness,
             message:
-              "Peça confirmação explícita ao usuário antes de alterar a renda fixa mensal.",
+              "Peça confirmação explícita ao usuário antes de alterar uma renda fixa mensal já cadastrada.",
           },
         };
       }
@@ -1161,6 +1478,37 @@ export async function executeTool(
 
     case "log_habit": {
       const parsed = logHabitSchema.parse(rawArgs);
+      if (!parsed.completed) {
+        const overview = await getOverview(userId, {
+          storageMode: "local",
+          aiMode: "gemini",
+          authenticated: true,
+        });
+        const q = parsed.habit_name.trim().toLowerCase();
+        const found = overview.habits.find((h) =>
+          h.name.toLowerCase().includes(q)
+        );
+        if (!found) {
+          return {
+            result: { ok: false, error: `Hábito "${parsed.habit_name}" não encontrado.` },
+          };
+        }
+        const toggled = await toggleHabitForDate(userId, found.id, parsed.date, false);
+        const updatedHabit = toggled.habit ?? found;
+        return {
+          result: { ok: true, habit: updatedHabit, completed: false },
+          actionCard: {
+            id: crypto.randomUUID(),
+            toolName: name,
+            module: "habits",
+            title: `Hábito desmarcado: ${updatedHabit.name}`,
+            subtitle: `Sequência atual: ${updatedHabit.streak} ${updatedHabit.streak === 1 ? "dia" : "dias"}`,
+            badge: "Desmarcado",
+            entityType: "habit_log",
+            entityId: updatedHabit.id,
+          },
+        };
+      }
       const { habit } = await logHabitByName(
         userId,
         parsed.habit_name,
@@ -1294,8 +1642,14 @@ export async function executeTool(
             overview.subscriptions.find((s) => s.name.toLowerCase().includes(q));
           if (!item) return { result: { ok: false, error: "Conta fixa não encontrada." } };
           const updated = await updateSubscription(userId, item.id, {
+            scope: u.scope === "personal" || u.scope === "business" ? u.scope : undefined,
+            kind: u.kind === "fixed" || u.kind === "budget" ? u.kind : undefined,
             name: typeof u.name === "string" ? u.name : undefined,
             amount: u.amount !== undefined ? Number(u.amount) : undefined,
+            billingCycle:
+              u.billingCycle === "monthly" || u.billingCycle === "yearly"
+                ? u.billingCycle
+                : undefined,
             billingDay: u.billingDay !== undefined ? Number(u.billingDay) : undefined,
             category: typeof u.category === "string" ? u.category : undefined,
             active: typeof u.active === "boolean" ? u.active : undefined,
@@ -1323,6 +1677,7 @@ export async function executeTool(
           if (!item) return { result: { ok: false, error: "Meta não encontrada." } };
           const updated = await updateSavingsGoal(userId, item.id, {
             name: typeof u.name === "string" ? u.name : undefined,
+            scope: u.scope === "personal" || u.scope === "business" ? u.scope : undefined,
             targetAmount: u.targetAmount !== undefined ? Number(u.targetAmount) : undefined,
             currentAmount: u.currentAmount !== undefined ? Number(u.currentAmount) : undefined,
             deadline: typeof u.deadline === "string" ? u.deadline : undefined,
@@ -1349,12 +1704,29 @@ export async function executeTool(
             overview.creditCards.find((c) => c.name.toLowerCase().includes(q));
           if (!item) return { result: { ok: false, error: "Cartão não encontrado." } };
           const updated = await updateCreditCard(userId, item.id, {
+            scope: u.scope === "personal" || u.scope === "business" ? u.scope : undefined,
             name: typeof u.name === "string" ? u.name : undefined,
+            brand: typeof u.brand === "string" ? u.brand : undefined,
             creditLimit: u.creditLimit !== undefined ? Number(u.creditLimit) : undefined,
             closingDay: u.closingDay !== undefined ? Number(u.closingDay) : undefined,
             dueDay: u.dueDay !== undefined ? Number(u.dueDay) : undefined,
+            color: typeof u.color === "string" ? u.color : undefined,
           });
-          return { result: { ok: true, updated } };
+          return {
+            result: { ok: true, updated },
+            actionCard: updated
+              ? {
+                  id: crypto.randomUUID(),
+                  toolName: name,
+                  module: "finances",
+                  title: `Cartão editado: ${updated.name}`,
+                  subtitle: `Fecha dia ${updated.closingDay} • Vence dia ${updated.dueDay}`,
+                  badge: formatBRL(updated.creditLimit),
+                  entityType: "credit_card",
+                  entityId: updated.id,
+                }
+              : undefined,
+          };
         }
         case "task": {
           const item =
@@ -1374,7 +1746,21 @@ export async function executeTool(
                 : undefined,
             dueDate: typeof u.dueDate === "string" ? u.dueDate : undefined,
           });
-          return { result: { ok: true, updated } };
+          return {
+            result: { ok: true, updated },
+            actionCard: updated
+              ? {
+                  id: crypto.randomUUID(),
+                  toolName: name,
+                  module: "tasks",
+                  title: `Tarefa editada: ${updated.title}`,
+                  subtitle: updated.dueDate ? `Prazo: ${updated.dueDate}` : "Atualizada",
+                  badge: priorityLabels[updated.priority] ?? updated.priority,
+                  entityType: "task",
+                  entityId: updated.id,
+                }
+              : undefined,
+          };
         }
         case "reminder": {
           const item =
@@ -1384,9 +1770,59 @@ export async function executeTool(
           const updated = await updateReminder(userId, item.id, {
             title: typeof u.title === "string" ? u.title : undefined,
             remindAt: typeof u.remindAt === "string" ? u.remindAt : undefined,
+            recurrence:
+              u.recurrence === "once" ||
+              u.recurrence === "daily" ||
+              u.recurrence === "weekly" ||
+              u.recurrence === "monthly"
+                ? u.recurrence
+                : undefined,
             completed: typeof u.completed === "boolean" ? u.completed : undefined,
           });
-          return { result: { ok: true, updated } };
+          return {
+            result: { ok: true, updated },
+            actionCard: updated
+              ? {
+                  id: crypto.randomUUID(),
+                  toolName: name,
+                  module: "reminders",
+                  title: `Lembrete editado: ${updated.title}`,
+                  subtitle: updated.completed ? "Concluído" : "Atualizado",
+                  badge: updated.recurrence,
+                  entityType: "reminder",
+                  entityId: updated.id,
+                }
+              : undefined,
+          };
+        }
+        case "habit": {
+          const item =
+            overview.habits.find((h) => h.id === parsed.id) ??
+            overview.habits.find((h) => h.name.toLowerCase().includes(q));
+          if (!item) return { result: { ok: false, error: "Hábito não encontrado." } };
+          const updated = await updateHabit(userId, item.id, {
+            name: typeof u.name === "string" ? u.name : undefined,
+            color: typeof u.color === "string" ? u.color : undefined,
+            frequency:
+              u.frequency === "daily" || u.frequency === "weekly"
+                ? u.frequency
+                : undefined,
+          });
+          return {
+            result: { ok: true, updated },
+            actionCard: updated
+              ? {
+                  id: crypto.randomUUID(),
+                  toolName: name,
+                  module: "habits",
+                  title: `Hábito editado: ${updated.name}`,
+                  subtitle: updated.frequency === "daily" ? "Diário" : "Semanal",
+                  badge: "Atualizado",
+                  entityType: "habit",
+                  entityId: updated.id,
+                }
+              : undefined,
+          };
         }
         case "meal": {
           const item =
@@ -1400,7 +1836,21 @@ export async function executeTool(
             carbsG: u.carbsG !== undefined ? Number(u.carbsG) : undefined,
             fatG: u.fatG !== undefined ? Number(u.fatG) : undefined,
           });
-          return { result: { ok: true, updated } };
+          return {
+            result: { ok: true, updated },
+            actionCard: updated
+              ? {
+                  id: crypto.randomUUID(),
+                  toolName: name,
+                  module: "diet",
+                  title: `Refeição editada: ${updated.name}`,
+                  subtitle: `P: ${updated.proteinG}g • C: ${updated.carbsG}g • G: ${updated.fatG}g`,
+                  badge: `${updated.calories} kcal`,
+                  entityType: "meal",
+                  entityId: updated.id,
+                }
+              : undefined,
+          };
         }
         case "journal": {
           const item =
@@ -1416,7 +1866,102 @@ export async function executeTool(
             content: typeof u.content === "string" ? u.content : undefined,
             mood: typeof u.mood === "string" ? u.mood : undefined,
           });
-          return { result: { ok: true, updated } };
+          return {
+            result: { ok: true, updated },
+            actionCard: updated
+              ? {
+                  id: crypto.randomUUID(),
+                  toolName: name,
+                  module: "journal",
+                  title: `Nota editada: ${updated.title || "Anotação"}`,
+                  subtitle: updated.content.slice(0, 68),
+                  badge: updated.mood,
+                  entityType: "journal",
+                  entityId: updated.id,
+                }
+              : undefined,
+          };
+        }
+        case "resolution_node": {
+          const item =
+            overview.resolutionNodes.find((n) => n.id === parsed.id) ??
+            overview.resolutionNodes.find((n) => n.title.toLowerCase().includes(q));
+          if (!item) return { result: { ok: false, error: "Meta/resolução não encontrada." } };
+          const updated = await updateResolutionNode(userId, item.id, {
+            title: typeof u.title === "string" ? u.title : undefined,
+            notes: typeof u.notes === "string" ? u.notes : undefined,
+            category: typeof u.category === "string" ? u.category : undefined,
+            color: typeof u.color === "string" ? u.color : undefined,
+            completed: typeof u.completed === "boolean" ? u.completed : undefined,
+          });
+          return {
+            result: { ok: true, updated },
+            actionCard: updated
+              ? {
+                  id: crypto.randomUUID(),
+                  toolName: name,
+                  module: "resolutions",
+                  title: `Resolução editada: ${updated.title}`,
+                  subtitle: updated.category,
+                  badge: updated.completed ? "Concluída" : "Atualizada",
+                  entityType: "resolution_node",
+                  entityId: updated.id,
+                }
+              : undefined,
+          };
+        }
+        case "resolution_board": {
+          const item =
+            overview.resolutionBoards.find((b) => b.id === parsed.id) ??
+            overview.resolutionBoards.find((b) => b.title.toLowerCase().includes(q));
+          if (!item) return { result: { ok: false, error: "Quadro de resoluções não encontrado." } };
+          const updated = await updateResolutionBoard(userId, item.id, {
+            title: typeof u.title === "string" ? u.title : undefined,
+            description: typeof u.description === "string" ? u.description : undefined,
+          });
+          return {
+            result: { ok: true, updated },
+            actionCard: updated
+              ? {
+                  id: crypto.randomUUID(),
+                  toolName: name,
+                  module: "resolutions",
+                  title: `Quadro editado: ${updated.title}`,
+                  subtitle: updated.description || "Mapa de Resoluções",
+                  badge: "Quadro",
+                  entityType: "resolution_board",
+                  entityId: updated.id,
+                }
+              : undefined,
+          };
+        }
+        case "reward": {
+          const item =
+            overview.rewards.items.find((r) => r.id === parsed.id) ??
+            overview.rewards.items.find((r) => r.title.toLowerCase().includes(q));
+          if (!item) return { result: { ok: false, error: "Recompensa não encontrada." } };
+          const updated = await updateUserReward(userId, item.id, {
+            title: typeof u.title === "string" ? u.title : undefined,
+            description: typeof u.description === "string" ? u.description : undefined,
+            costPoints: u.costPoints !== undefined ? Number(u.costPoints) : undefined,
+            repeatable: typeof u.repeatable === "boolean" ? u.repeatable : undefined,
+            pinned: typeof u.pinned === "boolean" ? u.pinned : undefined,
+          });
+          return {
+            result: { ok: true, updated },
+            actionCard: updated
+              ? {
+                  id: crypto.randomUUID(),
+                  toolName: name,
+                  module: "rewards",
+                  title: `Recompensa editada: ${updated.title}`,
+                  subtitle: updated.repeatable ? "Recorrente" : "Única",
+                  badge: updated.costPoints > 0 ? `${updated.costPoints} pts` : "Por meta",
+                  entityType: "reward",
+                  entityId: updated.id,
+                }
+              : undefined,
+          };
         }
       }
     }
@@ -1526,6 +2071,22 @@ export async function executeTool(
           await deleteResolutionNode(userId, item.id);
           return { result: { ok: true, deleted: item.title } };
         }
+        case "resolution_board": {
+          const item =
+            overview.resolutionBoards.find((b) => b.id === parsed.id) ??
+            overview.resolutionBoards.find((b) => b.title.toLowerCase().includes(q));
+          if (!item) return { result: { ok: false, error: "Quadro de resoluções não encontrado." } };
+          await deleteResolutionBoard(userId, item.id);
+          return { result: { ok: true, deleted: item.title } };
+        }
+        case "reward": {
+          const item =
+            overview.rewards.items.find((r) => r.id === parsed.id) ??
+            overview.rewards.items.find((r) => r.title.toLowerCase().includes(q));
+          if (!item) return { result: { ok: false, error: "Recompensa não encontrada." } };
+          await deleteUserReward(userId, item.id);
+          return { result: { ok: true, deleted: item.title } };
+        }
       }
     }
 
@@ -1571,6 +2132,27 @@ export async function executeTool(
           subtitle: `${removedCount} registros removidos`,
           badge: `-${removedCount}`,
           entityType: "overview",
+        },
+      };
+    }
+
+    case "create_resolution_board": {
+      const parsed = createResolutionBoardSchema.parse(rawArgs);
+      const board = await createResolutionBoard(userId, {
+        title: parsed.title.trim(),
+        description: parsed.description.trim(),
+      });
+      return {
+        result: { ok: true, board },
+        actionCard: {
+          id: crypto.randomUUID(),
+          toolName: name,
+          module: "resolutions",
+          title: `Quadro: ${board.title}`,
+          subtitle: board.description || "Novo mapa de resoluções",
+          badge: "Quadro",
+          entityType: "resolution_board",
+          entityId: board.id,
         },
       };
     }
@@ -1646,7 +2228,7 @@ export async function executeTool(
           },
         ],
         count: parsed.sub_goals.length,
-        layout: "chain",
+        layout: parsed.layout,
       });
 
       const subNodes = [];
@@ -1668,7 +2250,10 @@ export async function executeTool(
       }
 
       for (let i = 0; i < subNodes.length; i++) {
-        const targetId = i < subNodes.length - 1 ? subNodes[i + 1].id : mainNode.id;
+        const targetId =
+          parsed.layout === "chain" && i < subNodes.length - 1
+            ? subNodes[i + 1].id
+            : mainNode.id;
         await createResolutionEdge(userId, {
           boardId: board.id,
           sourceNodeId: subNodes[i].id,
@@ -1687,6 +2272,190 @@ export async function executeTool(
           badge: mainNode.category,
           entityType: "resolution_node",
           entityId: mainNode.id,
+        },
+      };
+    }
+
+    case "add_resolution_subgoal": {
+      const parsed = addResolutionSubgoalSchema.parse(rawArgs);
+      const overview = await getOverview(userId, {
+        storageMode: "local",
+        aiMode: "gemini",
+        authenticated: true,
+      });
+
+      let parentNode = parsed.parent_title_query?.trim()
+        ? overview.resolutionNodes.find((n) =>
+            n.title
+              .toLowerCase()
+              .includes(parsed.parent_title_query!.trim().toLowerCase())
+          )
+        : undefined;
+
+      let board = parentNode
+        ? overview.resolutionBoards.find((b) => b.id === parentNode!.boardId)
+        : parsed.board_title?.trim()
+          ? overview.resolutionBoards.find((b) =>
+              b.title
+                .toLowerCase()
+                .includes(parsed.board_title!.trim().toLowerCase())
+            )
+          : overview.resolutionBoards[0];
+
+      if (!board) {
+        board = await createResolutionBoard(userId, {
+          title: parsed.board_title?.trim() || "Resoluções 2027",
+        });
+      }
+
+      const boardNodes = overview.resolutionNodes.filter(
+        (n) => n.boardId === board!.id
+      );
+      if (!parentNode && !parsed.parent_title_query?.trim()) {
+        parentNode = boardNodes.find((n) => n.kind === "main");
+      }
+
+      const category = parsed.category?.trim() || parentNode?.category || "Pessoal";
+      const subNodes = [];
+
+      if (parentNode) {
+        const subPositions = computeAiRoutePositions({
+          parent: {
+            x: parentNode.x,
+            y: parentNode.y,
+            width: parentNode.width,
+            height: parentNode.height,
+          },
+          existingNodes: boardNodes.map((n) => ({
+            x: n.x,
+            y: n.y,
+            width: n.width,
+            height: n.height,
+          })),
+          count: parsed.sub_goals.length,
+          layout: parsed.layout,
+        });
+
+        for (let i = 0; i < parsed.sub_goals.length; i++) {
+          const pos = subPositions[i];
+          const sn = await createResolutionNode(userId, {
+            boardId: board.id,
+            title: parsed.sub_goals[i],
+            notes: parsed.sub_goals.length === 1 ? parsed.notes : "",
+            kind: "sub",
+            category,
+            color: i % 2 === 0 ? "sky" : "violet",
+            x: pos.x,
+            y: pos.y,
+            width: pos.width,
+            height: pos.height,
+          });
+          subNodes.push(sn);
+        }
+
+        for (let i = 0; i < subNodes.length; i++) {
+          const targetId =
+            parsed.layout === "chain" && i < subNodes.length - 1
+              ? subNodes[i + 1].id
+              : parentNode.id;
+          await createResolutionEdge(userId, {
+            boardId: board.id,
+            sourceNodeId: subNodes[i].id,
+            targetNodeId: targetId,
+          });
+        }
+      } else {
+        const occupied = boardNodes.map((n) => normalizeNodeRect(n));
+        for (let i = 0; i < parsed.sub_goals.length; i++) {
+          const spot = findNearestFreeSpot(240 + i * 280, 180, 240, 140, occupied);
+          occupied.push(
+            normalizeNodeRect({ x: spot.x, y: spot.y, width: 240, height: 140 })
+          );
+          const sn = await createResolutionNode(userId, {
+            boardId: board.id,
+            title: parsed.sub_goals[i],
+            notes: parsed.sub_goals.length === 1 ? parsed.notes : "",
+            kind: "sub",
+            category,
+            color: "sky",
+            x: spot.x,
+            y: spot.y,
+            width: 240,
+            height: 140,
+          });
+          subNodes.push(sn);
+        }
+      }
+
+      return {
+        result: {
+          ok: true,
+          board: board.title,
+          parent: parentNode?.title ?? null,
+          createdNodes: subNodes,
+        },
+        actionCard: {
+          id: crypto.randomUUID(),
+          toolName: name,
+          module: "resolutions",
+          title:
+            subNodes.length === 1
+              ? `Sub-meta: ${subNodes[0].title}`
+              : `${subNodes.length} sub-metas adicionadas`,
+          subtitle: parentNode ? `Ligada a ${parentNode.title}` : board.title,
+          badge: category,
+          entityType: "resolution_node",
+          entityId: subNodes[0]?.id,
+        },
+      };
+    }
+
+    case "connect_resolution_nodes": {
+      const parsed = connectResolutionNodesSchema.parse(rawArgs);
+      const overview = await getOverview(userId, {
+        storageMode: "local",
+        aiMode: "gemini",
+        authenticated: true,
+      });
+      const sq = parsed.source_query.trim().toLowerCase();
+      const tq = parsed.target_query.trim().toLowerCase();
+      const source = overview.resolutionNodes.find((n) =>
+        n.title.toLowerCase().includes(sq)
+      );
+      const target = overview.resolutionNodes.find(
+        (n) => n.id !== source?.id && n.title.toLowerCase().includes(tq)
+      );
+      if (!source || !target) {
+        return {
+          result: {
+            ok: false,
+            error: "Não encontrei ambos os balões informados no mapa de Resoluções.",
+          },
+        };
+      }
+      if (source.boardId !== target.boardId) {
+        return {
+          result: {
+            ok: false,
+            error: "Os dois balões estão em quadros diferentes e não podem ser conectados.",
+          },
+        };
+      }
+      const edge = await createResolutionEdge(userId, {
+        boardId: source.boardId,
+        sourceNodeId: source.id,
+        targetNodeId: target.id,
+      });
+      return {
+        result: { ok: true, edge, source: source.title, target: target.title },
+        actionCard: {
+          id: crypto.randomUUID(),
+          toolName: name,
+          module: "resolutions",
+          title: "Conexão criada no mapa",
+          subtitle: `${source.title} -> ${target.title}`,
+          badge: "Rota",
+          entityType: "overview",
         },
       };
     }
@@ -1822,6 +2591,50 @@ export async function executeTool(
       };
     }
 
+    case "purchase_ciro_cosmetic": {
+      const parsed = purchaseCosmeticToolSchema.parse(rawArgs);
+      const q = parsed.cosmetic_query
+        .trim()
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "");
+      const matched = COSMETICS_CATALOG.find((c) =>
+        c.name
+          .toLowerCase()
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .includes(q)
+      );
+      if (!matched) {
+        return {
+          result: {
+            ok: false,
+            error: `Cosmético "${parsed.cosmetic_query}" não encontrado no catálogo.`,
+          },
+        };
+      }
+      const res = await purchaseRareCosmetic(userId, matched.id);
+      if (!res.ok) {
+        return { result: { ok: false, error: res.error } };
+      }
+      return {
+        result: {
+          ok: true,
+          cosmetic: matched.name,
+          availablePoints: res.rewards?.summary.availablePoints ?? 0,
+        },
+        actionCard: {
+          id: crypto.randomUUID(),
+          toolName: name,
+          module: "rewards",
+          title: `Desbloqueado: ${matched.name}`,
+          subtitle: "Já equipado no Ciro",
+          badge: matched.costPoints ? `-${matched.costPoints} pts` : "Raro",
+          entityType: "reward",
+        },
+      };
+    }
+
     case "equip_ciro_cosmetic": {
       const parsed = equipCosmeticToolSchema.parse(rawArgs);
       const q = parsed.cosmetic_query
@@ -1901,6 +2714,72 @@ export async function executeTool(
       };
     }
 
+    case "update_profile_preferences": {
+      const parsed = updateProfilePreferencesSchema.parse(rawArgs);
+      let nextMemory: string | undefined = parsed.ai_memory;
+      if (parsed.append_memory?.trim()) {
+        const overview = await getOverview(userId, {
+          storageMode: "local",
+          aiMode: "gemini",
+          authenticated: true,
+        });
+        const existingMem = (overview.profile.aiMemory ?? "").trim();
+        const addition = parsed.append_memory.trim();
+        nextMemory = existingMem
+          ? `${existingMem}\n${addition}`.slice(0, 3000)
+          : addition.slice(0, 3000);
+      }
+
+      const updated = await updateUserProfile(userId, {
+        displayName: parsed.display_name?.trim() || undefined,
+        aiTone: parsed.ai_tone,
+        aiMemory: nextMemory,
+        dailyCalorieGoal: parsed.daily_calorie_goal,
+        dailyProteinGoal: parsed.daily_protein_goal,
+        dailyCarbsGoal: parsed.daily_carbs_goal,
+        dailyFatGoal: parsed.daily_fat_goal,
+      });
+
+      const isDietChange =
+        parsed.daily_calorie_goal !== undefined ||
+        parsed.daily_protein_goal !== undefined ||
+        parsed.daily_carbs_goal !== undefined ||
+        parsed.daily_fat_goal !== undefined;
+
+      return {
+        result: { ok: true, profile: updated },
+        actionCard: {
+          id: crypto.randomUUID(),
+          toolName: name,
+          module: isDietChange ? "diet" : "journal",
+          title: isDietChange
+            ? "Metas da dieta atualizadas"
+            : "Preferências do Ciro salvas",
+          subtitle: isDietChange
+            ? `${updated.dailyCalorieGoal} kcal • P:${updated.dailyProteinGoal}g C:${updated.dailyCarbsGoal}g G:${updated.dailyFatGoal}g`
+            : `Nome: ${updated.displayName} • Tom: ${updated.aiTone ?? "equilibrado"}`,
+          badge: isDietChange ? `${updated.dailyCalorieGoal} kcal` : "Memória",
+          entityType: "overview",
+        },
+      };
+    }
+
+    case "generate_weekly_summary": {
+      const summary = await generateWeeklySummaryForUser(userId);
+      return {
+        result: { ok: true, summary },
+        actionCard: {
+          id: crypto.randomUUID(),
+          toolName: name,
+          module: "summary",
+          title: "Resumo semanal gerado",
+          subtitle: `Período ${summary.weekStart} a ${summary.weekEnd}`,
+          badge: "Resumo",
+          entityType: "overview",
+        },
+      };
+    }
+
     case "get_overview": {
       const parsed = overviewQuerySchema.parse(rawArgs);
       const overview = await getOverview(userId, {
@@ -1910,6 +2789,24 @@ export async function executeTool(
       });
       const mod = parsed.module;
       const summary: Record<string, unknown> = {};
+      if (mod === "all") {
+        summary.profile = {
+          displayName: overview.profile.displayName,
+          aiTone: overview.profile.aiTone ?? "equilibrado",
+          aiMemory: overview.profile.aiMemory ?? "",
+          dailyCalorieGoal: overview.profile.dailyCalorieGoal,
+          dailyProteinGoal: overview.profile.dailyProteinGoal,
+          dailyCarbsGoal: overview.profile.dailyCarbsGoal,
+          dailyFatGoal: overview.profile.dailyFatGoal,
+        };
+        summary.latestWeeklySummary = overview.weeklySummaries[0]
+          ? {
+              weekStart: overview.weeklySummaries[0].weekStart,
+              weekEnd: overview.weeklySummaries[0].weekEnd,
+              metrics: overview.weeklySummaries[0].metrics,
+            }
+          : null;
+      }
       if (mod === "all" || mod === "finances") {
         const income = overview.transactions
           .filter((t) => t.type === "income")

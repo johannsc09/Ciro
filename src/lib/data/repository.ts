@@ -289,6 +289,10 @@ export async function getOverview(
     resBoardsRes,
     resNodesRes,
     resEdgesRes,
+    rewardsRes,
+    rewardEventsRes,
+    rewardRedemptionsRes,
+    userCosmeticsRes,
   ] = await Promise.all([
     supabase.from("profiles").select("*").eq("user_id", userId).maybeSingle(),
     supabase
@@ -357,6 +361,29 @@ export async function getOverview(
       .eq("user_id", userId)
       .order("created_at", { ascending: true }),
     supabase.from("resolution_edges").select("*").eq("user_id", userId),
+    supabase
+      .from("user_rewards")
+      .select("*")
+      .eq("user_id", userId)
+      .order("created_at", { ascending: false }),
+    supabase
+      .from("reward_events")
+      .select("*")
+      .eq("user_id", userId)
+      .order("occurred_date", { ascending: false })
+      .order("created_at", { ascending: false })
+      .limit(800),
+    supabase
+      .from("reward_redemptions")
+      .select("*")
+      .eq("user_id", userId)
+      .order("redeemed_at", { ascending: false })
+      .limit(200),
+    supabase
+      .from("user_cosmetics")
+      .select("*")
+      .eq("user_id", userId)
+      .order("unlocked_at", { ascending: false }),
   ]);
 
   const p = profileRes.data;
@@ -469,6 +496,12 @@ export async function getOverview(
     resolutionBoards: resolutionBoardsList,
     resolutionNodes: resolutionNodesList,
     equippedCosmetics: profile.equippedCosmetics ?? {},
+    prefetched: {
+      rewardsRes,
+      eventsRes: rewardEventsRes,
+      redemptionsRes: rewardRedemptionsRes,
+      cosmeticsRes: userCosmeticsRes,
+    },
   });
 
   profile.equippedCosmetics = rewards.equippedCosmetics;
@@ -1358,20 +1391,29 @@ export async function upsertCardInvoice(
     });
   }
   const supabase = await getDb();
-  const { data: existing } = await supabase
-    .from("card_invoices")
-    .select("*")
-    .eq("card_id", cardId)
-    .eq("month_key", monthKey)
-    .eq("user_id", userId)
-    .maybeSingle();
+  let amount: number;
+  let paid: boolean;
 
-  const amount =
-    input.amount !== undefined
-      ? Math.max(0, Number(input.amount))
-      : Number(existing?.amount ?? 0);
-  const paid =
-    input.paid !== undefined ? input.paid : Boolean(existing?.paid ?? false);
+  // Quando ambos os campos vêm preenchidos, pula o SELECT extra e vai direto para um único upsert
+  if (input.amount !== undefined && input.paid !== undefined) {
+    amount = Math.max(0, Number(input.amount));
+    paid = input.paid;
+  } else {
+    const { data: existing } = await supabase
+      .from("card_invoices")
+      .select("amount, paid")
+      .eq("card_id", cardId)
+      .eq("month_key", monthKey)
+      .eq("user_id", userId)
+      .maybeSingle();
+
+    amount =
+      input.amount !== undefined
+        ? Math.max(0, Number(input.amount))
+        : Number(existing?.amount ?? 0);
+    paid =
+      input.paid !== undefined ? input.paid : Boolean(existing?.paid ?? false);
+  }
 
   const { data, error } = await supabase
     .from("card_invoices")
@@ -1926,6 +1968,53 @@ export async function createHabit(
     .select("*")
     .single();
   if (error) throw error;
+  return {
+    id: data.id,
+    userId: data.user_id,
+    name: data.name,
+    icon: data.icon,
+    color: data.color,
+    frequency: data.frequency,
+    createdAt: data.created_at,
+  };
+}
+
+export async function updateHabit(
+  userId: string,
+  id: string,
+  patch: Partial<{
+    name: string;
+    icon: string;
+    color: string;
+    frequency: "daily" | "weekly";
+  }>
+): Promise<Habit | null> {
+  if (isLocalMode(userId)) {
+    return updateLocalStore((store) => {
+      const h = store.habits.find((item) => item.id === id);
+      if (!h) return null;
+      if (patch.name !== undefined) h.name = patch.name;
+      if (patch.icon !== undefined) h.icon = patch.icon;
+      if (patch.color !== undefined) h.color = patch.color;
+      if (patch.frequency !== undefined) h.frequency = patch.frequency;
+      return h;
+    });
+  }
+  const supabase = await getDb();
+  const payload: Record<string, unknown> = {};
+  if (patch.name !== undefined) payload.name = patch.name;
+  if (patch.icon !== undefined) payload.icon = patch.icon;
+  if (patch.color !== undefined) payload.color = patch.color;
+  if (patch.frequency !== undefined) payload.frequency = patch.frequency;
+
+  const { data, error } = await supabase
+    .from("habits")
+    .update(payload)
+    .eq("id", id)
+    .eq("user_id", userId)
+    .select("*")
+    .single();
+  if (error || !data) return null;
   return {
     id: data.id,
     userId: data.user_id,

@@ -402,6 +402,24 @@ export function RewardsView() {
           </div>
         )}
 
+        {/* Nota discreta recolhível sobre ritmo justo */}
+        <details className="w-full min-w-0 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs text-[var(--ink-secondary)]">
+          <summary className="font-semibold text-[var(--ink-primary)]">
+            Como funciona o ritmo justo de pontos e cosméticos
+          </summary>
+          <ul className="mt-2 list-disc space-y-1 pl-4 text-[11px] leading-relaxed text-[var(--ink-secondary)]">
+            <li>
+              <strong>Tarefas:</strong> pontuam após 2 min de criação, com limite diário de 100 pts e até 3 prioridades altas por dia contando para cosméticos.
+            </li>
+            <li>
+              <strong>Hábitos:</strong> apenas check-ins feitos hoje ou ontem pontuam e contam para sequências de cosméticos (datas futuras ficam bloqueadas).
+            </li>
+            <li>
+              <strong>Resoluções:</strong> Metas Principais exigem ao menos 2 sub-metas concluídas no quadro e 15 min de criação; quadros completos exigem ao menos 3 nós.
+            </li>
+          </ul>
+        </details>
+
         {/* SUB-ABA 1: RECOMPENSAS PESSOAIS */}
         {subTab === "rewards" && (
           <div className="ciro-reveal ciro-reveal-3 space-y-6">

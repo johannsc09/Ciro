@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertCircle,
   ArrowUpRight,
   Award,
   Bell,
@@ -19,6 +20,7 @@ import {
   Mic,
   MoreVertical,
   Phone,
+  RotateCcw,
   Send,
   Square,
   Trash2,
@@ -27,7 +29,7 @@ import {
   Wallet,
   X,
 } from "lucide-react";
-import { useTony } from "@/context/TonyContext";
+import { useTony, type FailedChatMessage } from "@/context/TonyContext";
 import { CleanMessageText } from "@/components/chat/CleanMessageText";
 import { AiThinkingBar } from "@/components/chat/AiThinkingBar";
 import { CiroCharacter } from "@/components/ciro/CiroCharacter";
@@ -123,7 +125,10 @@ export function ChatView() {
     data,
     sendingChat,
     pendingChat,
+    failedChatMessages,
     sendChat,
+    retryFailedChat,
+    dismissFailedChat,
     clearChat,
     setActiveTab,
     setVoiceOpen,
@@ -151,7 +156,7 @@ export function ChatView() {
 
   useEffect(() => {
     feedEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [data?.messages?.length, sendingChat]);
+  }, [data?.messages?.length, failedChatMessages.length, sendingChat]);
 
   useEffect(() => {
     if (!recording) return;
@@ -197,8 +202,8 @@ export function ChatView() {
 
     try {
       await sendChat({ text: currentText, imageFile: currentImage });
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Erro ao enviar");
+    } catch {
+      // A mensagem permanece no histórico marcada como não enviada com botão de reenviar
     }
   };
 
@@ -225,13 +230,12 @@ export function ChatView() {
           type: recorder.mimeType || "audio/webm",
         });
         if (blob.size > 0) {
+          const currentDraft = text.trim();
+          setText("");
           try {
-            await sendChat({ audioBlob: blob, text: text.trim() || undefined });
-            setText("");
-          } catch (err) {
-            setErrorMsg(
-              err instanceof Error ? err.message : "Erro ao enviar áudio"
-            );
+            await sendChat({ audioBlob: blob, text: currentDraft || undefined });
+          } catch {
+            // A mensagem de áudio permanece no histórico com sinalização de falha e botão de reenviar
           }
         }
       };
@@ -277,8 +281,21 @@ export function ChatView() {
     };
   }, [menuOpen]);
 
-  const messages = data?.messages ?? [];
-  const hasUserSentMessage = messages.some((m) => m.role === "user");
+  const feedItems = useMemo(() => {
+    const persisted = (data?.messages ?? []).map((msg) => ({
+      msg,
+      failed: null as FailedChatMessage | null,
+    }));
+    const failed = failedChatMessages.map((item) => ({
+      msg: item.message,
+      failed: item,
+    }));
+    return [...persisted, ...failed].sort((a, b) =>
+      a.msg.createdAt.localeCompare(b.msg.createdAt)
+    );
+  }, [data?.messages, failedChatMessages]);
+
+  const hasUserSentMessage = feedItems.some(({ msg }) => msg.role === "user");
 
   return (
     <div className="flex h-full flex-col overflow-x-hidden bg-[var(--bg-canvas)]">
@@ -310,7 +327,7 @@ export function ChatView() {
             <Phone aria-hidden={true} className="h-4 w-4" />
           </button>
 
-          {messages.length > 0 && (
+          {feedItems.length > 0 && (
             <div ref={menuRef} className="relative">
               <button
                 type="button"
@@ -387,9 +404,11 @@ export function ChatView() {
       {/* Feed de Mensagens */}
       <div className="ciro-reveal ciro-reveal-2 flex-1 overflow-x-hidden overflow-y-auto px-3 py-5 sm:px-8 sm:py-6">
         <div className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-4">
-          {messages.map((msg) => {
+          {feedItems.map(({ msg, failed }) => {
             const isUser = msg.role === "user";
             const isOptimistic = msg.id.startsWith("__optimistic__");
+            const isFailed = Boolean(failed);
+            const isRetrying = Boolean(failed?.retrying);
             const isCopied = copiedId === msg.id;
             const timeLabel = new Date(msg.createdAt).toLocaleTimeString(
               "pt-BR",
@@ -405,9 +424,13 @@ export function ChatView() {
                 <div
                   className={`group relative min-w-0 max-w-[84%] overflow-hidden rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed break-words [overflow-wrap:anywhere] sm:max-w-[76%] sm:px-4 sm:py-3 ${
                     isUser
-                      ? `rounded-br-sm border border-[var(--border-strong)] bg-[var(--accent-soft)] text-[var(--ink-primary)] ${
-                          isOptimistic ? "opacity-80" : ""
-                        }`
+                      ? isFailed
+                        ? `rounded-br-sm border border-[var(--clay-border)] bg-[var(--clay-bg)] text-[var(--ink-primary)] ${
+                            isRetrying ? "opacity-75" : ""
+                          }`
+                        : `rounded-br-sm border border-[var(--border-strong)] bg-[var(--accent-soft)] text-[var(--ink-primary)] ${
+                            isOptimistic ? "opacity-80" : ""
+                          }`
                       : "rounded-bl-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-primary)]"
                   }`}
                 >
@@ -433,7 +456,17 @@ export function ChatView() {
                       </div>
                       <div className="mt-1.5 flex items-center justify-end gap-1 text-[10px] tabular-nums text-[var(--ink-secondary)]">
                         <span>{timeLabel}</span>
-                        {isOptimistic ? (
+                        {isFailed ? (
+                          <span className="inline-flex items-center gap-1 font-semibold text-[var(--clay-ink)]">
+                            <AlertCircle
+                              aria-hidden={true}
+                              className="h-3 w-3 shrink-0"
+                            />
+                            <span>
+                              {isRetrying ? "Reenviando..." : "Não enviada"}
+                            </span>
+                          </span>
+                        ) : isOptimistic ? (
                           <Clock
                             aria-hidden={true}
                             className="h-3 w-3 text-[var(--ink-muted)]"
@@ -489,6 +522,44 @@ export function ChatView() {
                     </div>
                   )}
                 </div>
+
+                {/* Ações de falha de envio: aviso e botão de reenviar */}
+                {failed && (
+                  <div
+                    role="alert"
+                    className="mt-1.5 flex max-w-[84%] flex-wrap items-center justify-end gap-2 sm:max-w-[76%]"
+                  >
+                    <span className="text-[11px] leading-snug text-[var(--clay-ink)] break-words [overflow-wrap:anywhere]">
+                      {failed.error}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={sendingChat}
+                        onClick={() => void retryFailedChat(failed.id)}
+                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-[var(--clay-border)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-semibold text-[var(--clay-ink)] transition hover:bg-[var(--clay-bg)] disabled:opacity-50"
+                      >
+                        <RotateCcw
+                          aria-hidden={true}
+                          className={`h-3.5 w-3.5 ${
+                            isRetrying ? "animate-spin" : ""
+                          }`}
+                        />
+                        <span>{isRetrying ? "Reenviando..." : "Reenviar"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isRetrying}
+                        onClick={() => dismissFailedChat(failed.id)}
+                        aria-label="Remover mensagem não enviada"
+                        title="Remover mensagem"
+                        className="flex h-[34px] w-[34px] items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] disabled:opacity-40"
+                      >
+                        <X aria-hidden={true} className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {/* Cards de ação executada */}
                 {!isUser && msg.toolActions && msg.toolActions.length > 0 && (
@@ -570,7 +641,7 @@ export function ChatView() {
                   <button
                     key={prompt}
                     type="button"
-                    onClick={() => void sendChat({ text: prompt })}
+                    onClick={() => void sendChat({ text: prompt }).catch(() => {})}
                     disabled={sendingChat}
                     className="min-h-[44px] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-left text-xs leading-relaxed text-[var(--ink-primary)] transition hover:border-[var(--accent)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
                   >

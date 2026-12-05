@@ -13,6 +13,14 @@ export function HabitsView() {
   const activeHabit =
     habits.find((h) => h.id === selectedHabitId) ?? habits[0] ?? null;
 
+  const todayKey = useMemo(
+    () =>
+      new Date().toLocaleDateString("en-CA", {
+        timeZone: "America/Sao_Paulo",
+      }),
+    []
+  );
+
   const monthGrid = useMemo(() => {
     const now = new Date();
     const y = now.getFullYear();
@@ -189,17 +197,26 @@ export function HabitsView() {
                 <div className="grid grid-cols-7 gap-2">
                   {monthGrid.dates.map(({ day, dateKey }) => {
                     const done = activeHabit.completedDates.includes(dateKey);
+                    const isFuture = dateKey > todayKey;
                     return (
                       <button
                         key={dateKey}
                         type="button"
+                        disabled={isFuture}
                         onClick={() => toggleDate(activeHabit.id, dateKey)}
-                        aria-label={`Dia ${day}: ${done ? "concluído" : "pendente"}`}
+                        aria-label={
+                          isFuture
+                            ? `Dia ${day}: data futura indisponível`
+                            : `Dia ${day}: ${done ? "concluído" : "pendente"}`
+                        }
                         aria-pressed={done}
+                        title={isFuture ? "Dia futuro" : undefined}
                         className={`flex h-10 items-center justify-center rounded-xl border text-xs font-semibold tabular-nums transition ${
-                          done
-                            ? "border-[var(--sage-ink)] bg-[var(--sage-bg)] text-[var(--sage-ink)]"
-                            : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+                          isFuture
+                            ? "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 text-[var(--ink-muted)] opacity-45"
+                            : done
+                              ? "border-[var(--sage-ink)] bg-[var(--sage-bg)] text-[var(--sage-ink)]"
+                              : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
                         }`}
                       >
                         {day}
@@ -207,6 +224,9 @@ export function HabitsView() {
                     );
                   })}
                 </div>
+                <p className="mt-3 text-[11px] leading-snug text-[var(--ink-muted)]">
+                  Check-ins registrados hoje ou ontem contam para Pontos de Ritmo e cosméticos. Datas futuras ficam bloqueadas.
+                </p>
               </div>
             )}
           </div>

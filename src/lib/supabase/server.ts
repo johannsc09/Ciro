@@ -64,6 +64,20 @@ export async function getActiveSession(): Promise<ActiveSession> {
     };
   }
 
+  // Valida o JWT localmente via JWKS (quando disponível) com fallback automático para getUser()
+  const { data: claimsData, error: claimsError } =
+    await supabase.auth.getClaims();
+
+  const claims = claimsData?.claims;
+  if (!claimsError && claims && typeof claims.sub === "string" && claims.sub) {
+    return {
+      userId: claims.sub,
+      email: typeof claims.email === "string" ? claims.email : null,
+      storageMode: "supabase",
+      authenticated: true,
+    };
+  }
+
   const {
     data: { user },
   } = await supabase.auth.getUser();

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/api-auth";
 import { toggleHabitForDate } from "@/lib/data/repository";
+import { isFutureDateKey } from "@/lib/rewards/engine";
 
 export async function POST(
   req: NextRequest,
@@ -19,6 +20,12 @@ export async function POST(
     }
   } catch {
     dateKey = undefined;
+  }
+  if (dateKey && isFutureDateKey(dateKey)) {
+    return NextResponse.json(
+      { error: "Não é possível marcar hábitos em datas futuras." },
+      { status: 400 }
+    );
   }
   const result = await toggleHabitForDate(
     auth.session.userId,

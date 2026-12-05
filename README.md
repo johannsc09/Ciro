@@ -9,7 +9,7 @@
   <p><strong>Assistente pessoal multimodal para rotina, finanças, metas visuais, hábitos, dieta, lembretes e recompensas.</strong></p>
 
   <p>
-    <a href="https://ciro-app-two.vercel.app"><strong>Acessar Demo em Produção</strong></a>
+    <a href="https://eaiciro.vercel.app"><strong>Acessar Demo em Produção</strong></a>
     &nbsp;·&nbsp;
     <a href="#modulos-do-aplicativo">Módulos</a>
     &nbsp;·&nbsp;
@@ -38,7 +38,7 @@
 >
 > **Ciro** is a full-stack personal AI assistant PWA built with **Next.js 16 (App Router)**, **React 19**, **TypeScript**, **Tailwind CSS v4**, **Supabase (Auth, PostgreSQL with RLS, Storage, `pg_cron` + `pg_net`)**, and **Google Gemini** (`gemini-3.5-flash-lite` with automatic fallback + real-time bidirectional voice via Gemini Live). Users manage personal and business finances (including credit cards, fractional monthly budgets without double counting, and pace-calculated savings goals), interactive freeform goal maps with AI-generated routes, tasks, recurring reminders with closed-browser Web Push notifications, habits, meal photo nutrition tracking, journaling, automated weekly summaries, and a **Rewards & Rhythm Points** system with personal rewards, milestones, unlockable SVG cosmetics, and an interactive Ciro companion.
 >
-> Live deployment: **[ciro-app-two.vercel.app](https://ciro-app-two.vercel.app)**
+> Live deployment: **[eaiciro.vercel.app](https://eaiciro.vercel.app)**
 
 ---
 

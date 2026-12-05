@@ -162,13 +162,7 @@ export async function POST(req: NextRequest) {
         ? "Foto de refeição enviada"
         : "Mensagem de áudio enviada");
 
-    const userMessage = await addChatMessage(userId, {
-      role: "user",
-      content: userContent,
-      mediaType,
-      mediaUrl: storedImageUrl,
-    });
-
+    // Processa o turno de IA antes de gravar no histórico para evitar mensagens órfãs em caso de falha
     const turn = await runTonyChatTurn({
       userId,
       text,
@@ -178,6 +172,13 @@ export async function POST(req: NextRequest) {
       audioMimeType,
       mealTypeHint,
       mealImageUrl: storedImageUrl,
+    });
+
+    const userMessage = await addChatMessage(userId, {
+      role: "user",
+      content: userContent,
+      mediaType,
+      mediaUrl: storedImageUrl,
     });
 
     const assistantMessage = await addChatMessage(userId, {

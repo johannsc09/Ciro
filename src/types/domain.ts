@@ -52,6 +52,8 @@ export interface ToolActionCard {
     | "transaction"
     | "savings_goal"
     | "subscription"
+    | "credit_card"
+    | "resolution_board"
     | "resolution_node"
     | "task"
     | "reminder"

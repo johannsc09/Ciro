@@ -51,14 +51,17 @@ export function CreditCardsPanel({
   cards,
   invoices,
   selectedMonthKey,
-  onRefresh,
 }: {
   cards: CreditCard[];
   invoices: CardInvoice[];
   selectedMonthKey: string;
-  onRefresh: () => Promise<void>;
+  onRefresh?: () => Promise<void>;
 }) {
-  const { deleteWithUndo } = useTony();
+  const {
+    deleteWithUndo,
+    saveCreditCardOptimistic,
+    saveCardInvoiceOptimistic,
+  } = useTony();
   const [name, setName] = useState("");
   const [brand, setBrand] = useState("Mastercard");
   const [creditLimit, setCreditLimit] = useState("");
@@ -67,6 +70,7 @@ export function CreditCardsPanel({
   const [scope, setScope] = useState<FinanceScope>("personal");
   const [color, setColor] = useState("amber");
   const [error, setError] = useState<string | null>(null);
+  const [savingCard, setSavingCard] = useState(false);
 
   const [editingCard, setEditingCard] = useState<CreditCard | null>(null);
   const [editingInvKey, setEditingInvKey] = useState<string | null>(null);
@@ -76,6 +80,7 @@ export function CreditCardsPanel({
 
   const handleSaveCard = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingCard) return;
     setError(null);
     const limitVal = Number(creditLimit.replace(",", ".")) || 0;
     if (!name.trim()) return;
@@ -89,32 +94,25 @@ export function CreditCardsPanel({
       scope,
       color,
     };
-
-    const res = editingCard
-      ? await fetch(`/api/cards/${editingCard.id}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        })
-      : await fetch("/api/cards", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-
-    if (!res.ok) {
-      const errJson = await res.json().catch(() => ({}));
-      setError(errJson.error || "Não foi possível salvar o cartão agora.");
-      return;
-    }
+    const targetEditId = editingCard?.id ?? null;
 
     setName("");
     setCreditLimit("");
     setEditingCard(null);
-    await onRefresh();
+    setSavingCard(true);
+
+    try {
+      const result = await saveCreditCardOptimistic(payload, targetEditId);
+      if (!result.ok) {
+        setError(result.error || "Não foi possível salvar o cartão agora.");
+      }
+    } finally {
+      setSavingCard(false);
+    }
   };
 
   const startEditCard = (card: CreditCard) => {
+    if (card.id.startsWith("__opt_card__")) return;
     setEditingCard(card);
     setName(card.name);
     setBrand(card.brand);
@@ -130,19 +128,13 @@ export function CreditCardsPanel({
     monthKey: string,
     payload: { amount?: number; paid?: boolean }
   ) => {
+    if (cardId.startsWith("__opt_card__")) return;
     setError(null);
-    const res = await fetch(`/api/cards/${cardId}/invoice`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ monthKey, ...payload }),
-    });
-    if (!res.ok) {
-      const errJson = await res.json().catch(() => ({}));
-      setError(errJson.error || "Não foi possível salvar a fatura agora.");
-      return;
-    }
     setEditingInvKey(null);
-    await onRefresh();
+    const result = await saveCardInvoiceOptimistic(cardId, monthKey, payload);
+    if (!result.ok) {
+      setError(result.error || "Não foi possível salvar a fatura agora.");
+    }
   };
 
   return (
@@ -264,6 +256,7 @@ export function CreditCardsPanel({
       ) : (
         <div className="grid gap-5 lg:grid-cols-2">
           {cards.map((card) => {
+            const isSyncingCard = card.id.startsWith("__opt_card__");
             const currentInv = invoices.find(
               (inv) =>
                 inv.cardId === card.id && inv.monthKey === selectedMonthKey
@@ -433,13 +426,14 @@ export function CreditCardsPanel({
                           ) : (
                             <button
                               type="button"
+                              disabled={isSyncingCard}
                               onClick={() => {
                                 setEditingInvKey(cellKey);
                                 setInvDraft(amt > 0 ? String(amt) : "");
                               }}
-                              className="mt-1.5 w-full text-left font-semibold tabular-nums text-[var(--ink-primary)] hover:text-[var(--accent)]"
+                              className="mt-1.5 w-full text-left font-semibold tabular-nums text-[var(--ink-primary)] hover:text-[var(--accent)] disabled:opacity-50"
                             >
-                              {formatBRL(amt)}
+                              {isSyncingCard ? "Salvando..." : formatBRL(amt)}
                             </button>
                           )}
                         </div>

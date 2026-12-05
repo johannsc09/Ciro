@@ -14,10 +14,12 @@ import {
   subscribeBrowserToWebPush,
 } from "@/lib/notifications";
 import type {
+  CardInvoice,
   ChatMessage,
   CosmeticId,
   CreditCard,
   EquippedCosmetics,
+  FinanceScope,
   HabitWithStats,
   JournalEntry,
   MealEntry,
@@ -36,8 +38,12 @@ import type {
   UserReward,
 } from "@/types/domain";
 import {
+  ANTI_FARM_RULES,
+  computeAwardableTaskPoints,
+  isFutureDateKey,
+  isHabitLogEligibleForRewards,
+  isResolutionNodeSubstantive,
   pointsForResolutionNode,
-  pointsForTask,
   REWARD_POINTS,
 } from "@/lib/rewards/engine";
 import type { PendingChatContext } from "@/components/chat/AiThinkingBar";
@@ -77,6 +83,14 @@ interface SendChatOptions {
   mealTypeHint?: MealType;
 }
 
+export interface FailedChatMessage {
+  id: string;
+  message: ChatMessage;
+  payload: SendChatOptions;
+  error: string;
+  retrying?: boolean;
+}
+
 export type FinanceSubTab = "overview" | "tx" | "bills" | "cards" | "goals";
 export type RewardsSubTab = "rewards" | "inventory" | "milestones";
 
@@ -85,6 +99,7 @@ interface TonyContextValue {
   loading: boolean;
   sendingChat: boolean;
   pendingChat: PendingChatContext | null;
+  failedChatMessages: FailedChatMessage[];
   activeTab: NavTab;
   setActiveTab: (tab: NavTab) => void;
   financeSubTab: FinanceSubTab;
@@ -114,6 +129,8 @@ interface TonyContextValue {
     rewardId: string
   ) => Promise<{ ok: boolean; error?: string }>;
   sendChat: (opts: SendChatOptions) => Promise<void>;
+  retryFailedChat: (failedId: string) => Promise<void>;
+  dismissFailedChat: (failedId: string) => void;
   clearChat: () => Promise<void>;
   undoActionCard: (card: ToolActionCard) => Promise<void>;
   toggleHabitOptimistic: (habitId: string, dateKey?: string) => Promise<void>;
@@ -124,6 +141,23 @@ interface TonyContextValue {
     monthKey: string,
     paid: boolean
   ) => Promise<void>;
+  saveCreditCardOptimistic: (
+    payload: {
+      name: string;
+      brand: string;
+      creditLimit: number;
+      closingDay: number;
+      dueDay: number;
+      scope: FinanceScope;
+      color: string;
+    },
+    editingCardId?: string | null
+  ) => Promise<{ ok: boolean; error?: string; card?: CreditCard }>;
+  saveCardInvoiceOptimistic: (
+    cardId: string,
+    monthKey: string,
+    payload: { amount?: number; paid?: boolean }
+  ) => Promise<{ ok: boolean; error?: string; invoice?: CardInvoice }>;
   toggleResolutionNodeOptimistic: (
     nodeId: string,
     completed: boolean
@@ -134,6 +168,40 @@ const TonyContext = createContext<TonyContextValue | null>(null);
 
 const NOTIFIED_STORAGE_KEY = "ciro_notified_reminders_v1";
 const NOTIFIED_REWARDS_KEY = "ciro_notified_rewards_v1";
+const FAILED_CHAT_STORAGE_KEY = "ciro_failed_chat_v1";
+
+function loadStoredFailedChatMessages(): FailedChatMessage[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.sessionStorage.getItem(FAILED_CHAT_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is FailedChatMessage =>
+        Boolean(item?.id && item?.message?.content && item?.payload)
+    );
+  } catch {
+    return [];
+  }
+}
+
+function formatChatSendError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : "";
+  const lower = raw.toLowerCase();
+  if (
+    lower.includes("failed to fetch") ||
+    lower.includes("networkerror") ||
+    lower.includes("network request failed") ||
+    lower.includes("load failed")
+  ) {
+    return "Sem conexão com o servidor.";
+  }
+  if (lower.includes("abort") || lower.includes("timeout")) {
+    return "Tempo esgotado ao responder.";
+  }
+  return raw.trim() || "Não foi possível enviar a mensagem.";
+}
 
 function loadStorageSet(storageKey: string): Set<string> {
   if (typeof window === "undefined") return new Set();
@@ -172,9 +240,18 @@ function saveNotifiedKeys(keys: Set<string>) {
 
 export function TonyProvider({ children }: { children: React.ReactNode }) {
   const [data, setData] = useState<OverviewPayload | null>(null);
+  const dataRef = useRef<OverviewPayload | null>(null);
+  useEffect(() => {
+    dataRef.current = data;
+  }, [data]);
   const [loading, setLoading] = useState(true);
   const [sendingChat, setSendingChat] = useState(false);
   const [pendingChat, setPendingChat] = useState<PendingChatContext | null>(null);
+  const [failedChatMessages, setFailedChatMessages] = useState<
+    FailedChatMessage[]
+  >([]);
+  const failedChatRef = useRef<FailedChatMessage[]>([]);
+  const failedHydratedRef = useRef(false);
   const [activeTab, setActiveTab] = useState<NavTab>("now");
   const [financeSubTab, setFinanceSubTab] = useState<FinanceSubTab>("overview");
   const [rewardsSubTab, setRewardsSubTab] = useState<RewardsSubTab>("rewards");
@@ -497,6 +574,13 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     void refresh().then(() => {
+      if (!failedHydratedRef.current) {
+        failedHydratedRef.current = true;
+        const stored = loadStoredFailedChatMessages();
+        if (stored.length > 0) {
+          setFailedChatMessages((prev) => (prev.length > 0 ? prev : stored));
+        }
+      }
       void registerNotificationWorker().then(() => {
         if (
           typeof window !== "undefined" &&
@@ -564,9 +648,64 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
     };
   }, [data?.reminders]);
 
+  useEffect(() => {
+    failedChatRef.current = failedChatMessages;
+    if (!failedHydratedRef.current || typeof window === "undefined") return;
+    try {
+      // Persiste apenas falhas de texto puro na sessão (arquivos/áudios ficam em memória)
+      const serializable = failedChatMessages
+        .filter((item) => !item.payload.imageFile && !item.payload.audioBlob)
+        .slice(-20)
+        .map((item) => ({
+          id: item.id,
+          message: item.message,
+          payload: {
+            text: item.payload.text,
+            mealTypeHint: item.payload.mealTypeHint,
+          },
+          error: item.error,
+        }));
+      if (serializable.length > 0) {
+        window.sessionStorage.setItem(
+          FAILED_CHAT_STORAGE_KEY,
+          JSON.stringify(serializable)
+        );
+      } else {
+        window.sessionStorage.removeItem(FAILED_CHAT_STORAGE_KEY);
+      }
+    } catch {
+      // sessionStorage indisponível
+    }
+  }, [failedChatMessages]);
+
+  const executeChatRequest = useCallback(async (opts: SendChatOptions) => {
+    const form = new FormData();
+    if (opts.text) form.append("text", opts.text);
+    if (opts.mealTypeHint) form.append("mealTypeHint", opts.mealTypeHint);
+    if (opts.imageFile) form.append("image", opts.imageFile);
+    if (opts.audioBlob) {
+      const ext = opts.audioBlob.type.includes("mp4") ? "mp4" : "webm";
+      form.append("audio", opts.audioBlob, `audio.${ext}`);
+    }
+    const res = await fetch("/api/chat", {
+      method: "POST",
+      body: form,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || "Erro ao enviar mensagem");
+    }
+    return (await res.json()) as {
+      userMessage?: ChatMessage;
+      assistantMessage?: ChatMessage;
+    };
+  }, []);
+
   const sendChat = useCallback(
     async (opts: SendChatOptions) => {
-      const optimisticId = `__optimistic__${Date.now()}`;
+      const stamp = Date.now();
+      const optimisticId = `__optimistic__${stamp}`;
+      const failedId = `__failed__${stamp}_${Math.random().toString(36).slice(2, 6)}`;
       const localImagePreview = opts.imageFile
         ? URL.createObjectURL(opts.imageFile)
         : null;
@@ -595,33 +734,21 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
       });
       setSendingChat(true);
 
-      // Mostra a mensagem imediatamente no chat (estilo WhatsApp)
+      // Mostra a mensagem imediatamente no chat
       setData((prev) =>
         prev
           ? { ...prev, messages: [...prev.messages, optimisticMessage] }
           : prev
       );
 
+      let failed = false;
       try {
-        const form = new FormData();
-        if (opts.text) form.append("text", opts.text);
-        if (opts.mealTypeHint) form.append("mealTypeHint", opts.mealTypeHint);
-        if (opts.imageFile) form.append("image", opts.imageFile);
-        if (opts.audioBlob) {
-          const ext = opts.audioBlob.type.includes("mp4") ? "mp4" : "webm";
-          form.append("audio", opts.audioBlob, `audio.${ext}`);
-        }
-        const res = await fetch("/api/chat", {
-          method: "POST",
-          body: form,
-        });
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          throw new Error(err.error || "Erro ao enviar mensagem");
-        }
+        await executeChatRequest(opts);
         await refresh();
       } catch (err) {
-        // Remove a bolha otimista se o envio falhar
+        failed = true;
+        const friendlyError = formatChatSendError(err);
+        // Troca a bolha otimista por uma entrada persistente de erro no histórico com botão de reenviar
         setData((prev) =>
           prev
             ? {
@@ -630,21 +757,98 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
               }
             : prev
         );
+        setFailedChatMessages((prev) => [
+          ...prev,
+          {
+            id: failedId,
+            message: {
+              ...optimisticMessage,
+              id: failedId,
+            },
+            payload: opts,
+            error: friendlyError,
+          },
+        ]);
         throw err;
       } finally {
-        if (localImagePreview) URL.revokeObjectURL(localImagePreview);
+        if (!failed && localImagePreview) {
+          URL.revokeObjectURL(localImagePreview);
+        }
         setSendingChat(false);
         setPendingChat(null);
       }
     },
-    [data?.profile.userId, refresh]
+    [data?.profile.userId, executeChatRequest, refresh]
   );
+
+  const retryFailedChat = useCallback(
+    async (failedId: string) => {
+      if (sendingChat) return;
+      const target = failedChatRef.current.find((item) => item.id === failedId);
+      if (!target) return;
+
+      const trimmedText = (target.payload.text ?? "").trim();
+      setPendingChat({
+        text: trimmedText,
+        hasImage: Boolean(target.payload.imageFile),
+        hasAudio: Boolean(target.payload.audioBlob),
+      });
+      setSendingChat(true);
+      setFailedChatMessages((prev) =>
+        prev.map((item) =>
+          item.id === failedId ? { ...item, retrying: true } : item
+        )
+      );
+
+      try {
+        await executeChatRequest(target.payload);
+        if (target.message.mediaUrl?.startsWith("blob:")) {
+          URL.revokeObjectURL(target.message.mediaUrl);
+        }
+        setFailedChatMessages((prev) =>
+          prev.filter((item) => item.id !== failedId)
+        );
+        await refresh();
+      } catch (err) {
+        const friendlyError = formatChatSendError(err);
+        setFailedChatMessages((prev) =>
+          prev.map((item) =>
+            item.id === failedId
+              ? { ...item, retrying: false, error: friendlyError }
+              : item
+          )
+        );
+      } finally {
+        setSendingChat(false);
+        setPendingChat(null);
+      }
+    },
+    [executeChatRequest, refresh, sendingChat]
+  );
+
+  const dismissFailedChat = useCallback((failedId: string) => {
+    setFailedChatMessages((prev) => {
+      const target = prev.find((item) => item.id === failedId);
+      if (target?.message.mediaUrl?.startsWith("blob:")) {
+        URL.revokeObjectURL(target.message.mediaUrl);
+      }
+      return prev.filter((item) => item.id !== failedId);
+    });
+  }, []);
 
   const clearChat = useCallback(async () => {
     const res = await fetch("/api/chat", { method: "DELETE" });
     if (!res.ok) {
       throw new Error("Erro ao limpar conversa");
     }
+    setFailedChatMessages((prev) => {
+      for (const item of prev) {
+        if (item.message.mediaUrl?.startsWith("blob:")) {
+          URL.revokeObjectURL(item.message.mediaUrl);
+        }
+      }
+      return [];
+    });
     await refresh();
   }, [refresh]);
 
@@ -654,6 +858,9 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
         timeZone: "America/Sao_Paulo",
       });
       const targetDate = dateKey || todayKey;
+      if (isFutureDateKey(targetDate, todayKey)) {
+        return;
+      }
       let desiredCompleted = true;
 
       const shiftKey = (dk: string, delta: number) => {
@@ -664,9 +871,15 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
       const targetHabit = data?.habits.find((h) => h.id === habitId);
       const alreadyDone = targetHabit?.completedDates.includes(targetDate) ?? false;
       desiredCompleted = !alreadyDone;
-      const pointsDelta = desiredCompleted
-        ? REWARD_POINTS.habitCheckin
-        : -REWARD_POINTS.habitCheckin;
+      const eligibleForReward = isHabitLogEligibleForRewards(
+        { completedDate: targetDate, createdAt: new Date().toISOString() },
+        todayKey
+      );
+      const pointsDelta = !eligibleForReward
+        ? 0
+        : desiredCompleted
+          ? REWARD_POINTS.habitCheckin
+          : -REWARD_POINTS.habitCheckin;
 
       const prevSnapshot = data;
       setData((prev) => {
@@ -714,7 +927,7 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
         };
       });
 
-      if (desiredCompleted && targetHabit) {
+      if (desiredCompleted && targetHabit && eligibleForReward) {
         showRewardToast({
           pointsDelta: REWARD_POINTS.habitCheckin,
           title: targetHabit.name,
@@ -776,9 +989,28 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
       const targetTask = data?.tasks.find((t) => t.id === taskId);
       const wasDone = targetTask?.status === "done";
       const willBeDone = status === "done";
-      const pts = targetTask ? pointsForTask(targetTask.priority) : 0;
+      const todayKey = new Date().toLocaleDateString("en-CA", {
+        timeZone: "America/Sao_Paulo",
+      });
+      const existingEvents = data?.rewards?.events ?? [];
+      const awardCheck =
+        !wasDone && willBeDone && targetTask
+          ? computeAwardableTaskPoints(
+              targetTask,
+              existingEvents,
+              todayKey,
+              Date.now()
+            )
+          : null;
+      const existingTaskEvent = existingEvents.find(
+        (e) => e.sourceKey === `task:${taskId}`
+      );
       const pointsDelta =
-        !wasDone && willBeDone ? pts : wasDone && !willBeDone ? -pts : 0;
+        !wasDone && willBeDone
+          ? (awardCheck?.points ?? 0)
+          : wasDone && !willBeDone
+            ? -(existingTaskEvent?.points ?? 0)
+            : 0;
 
       setData((prev) =>
         prev
@@ -804,13 +1036,29 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
           : prev
       );
 
-      if (pointsDelta > 0 && targetTask) {
-        showRewardToast({
-          pointsDelta,
-          title: targetTask.title,
-          subtitle: "Tarefa concluída.",
-          kind: "points",
-        });
+      if (!wasDone && willBeDone && targetTask) {
+        if (pointsDelta > 0) {
+          showRewardToast({
+            pointsDelta,
+            title: targetTask.title,
+            subtitle: "Tarefa concluída.",
+            kind: "points",
+          });
+        } else if (awardCheck?.reason === "daily_cap") {
+          showRewardToast({
+            pointsDelta: 0,
+            title: "Ritmo diário de tarefas completo",
+            subtitle: `Limite de ${ANTI_FARM_RULES.dailyTaskPointsCap} pts/dia em tarefas atingido.`,
+            kind: "points",
+          });
+        } else if (awardCheck?.reason === "immature") {
+          showRewardToast({
+            pointsDelta: 0,
+            title: "Tarefa concluída",
+            subtitle: "Tarefas pontuam após 2 min de criação.",
+            kind: "points",
+          });
+        }
       }
 
       try {
@@ -820,7 +1068,7 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
           body: JSON.stringify({ status }),
         });
         if (!res.ok) throw new Error("Falha ao atualizar tarefa");
-        if (pointsDelta !== 0) {
+        if (wasDone !== willBeDone) {
           void refreshRewards();
         }
       } catch {
@@ -872,17 +1120,267 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
     [data]
   );
 
+  const saveCreditCardOptimistic = useCallback(
+    async (
+      payload: {
+        name: string;
+        brand: string;
+        creditLimit: number;
+        closingDay: number;
+        dueDay: number;
+        scope: FinanceScope;
+        color: string;
+      },
+      editingCardId?: string | null
+    ): Promise<{ ok: boolean; error?: string; card?: CreditCard }> => {
+      const now = new Date().toISOString();
+      const tempId = `__opt_card__${Date.now()}`;
+      const previousCard = editingCardId
+        ? dataRef.current?.creditCards.find((c) => c.id === editingCardId)
+        : undefined;
+
+      setData((prev) => {
+        if (!prev) return prev;
+        if (editingCardId) {
+          return {
+            ...prev,
+            creditCards: prev.creditCards.map((c) =>
+              c.id === editingCardId
+                ? {
+                    ...c,
+                    ...payload,
+                  }
+                : c
+            ),
+          };
+        }
+        const optimisticCard: CreditCard = {
+          id: tempId,
+          userId: prev.profile.userId,
+          scope: payload.scope,
+          name: payload.name,
+          brand: payload.brand,
+          creditLimit: payload.creditLimit,
+          closingDay: payload.closingDay,
+          dueDay: payload.dueDay,
+          color: payload.color,
+          createdAt: now,
+        };
+        return {
+          ...prev,
+          creditCards: [...prev.creditCards, optimisticCard],
+        };
+      });
+
+      try {
+        const res = editingCardId
+          ? await fetch(`/api/cards/${editingCardId}`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(payload),
+            })
+          : await fetch("/api/cards", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(payload),
+            });
+
+        if (!res.ok) {
+          const errJson = await res.json().catch(() => ({}));
+          throw new Error(
+            errJson.error || "Não foi possível salvar o cartão agora."
+          );
+        }
+
+        const saved = (await res.json()) as CreditCard;
+        setData((prev) => {
+          if (!prev) return prev;
+          if (editingCardId) {
+            return {
+              ...prev,
+              creditCards: prev.creditCards.map((c) =>
+                c.id === editingCardId ? saved : c
+              ),
+            };
+          }
+          return {
+            ...prev,
+            creditCards: prev.creditCards.map((c) =>
+              c.id === tempId ? saved : c
+            ),
+          };
+        });
+        return { ok: true, card: saved };
+      } catch (err) {
+        setData((prev) => {
+          if (!prev) return prev;
+          if (editingCardId && previousCard) {
+            return {
+              ...prev,
+              creditCards: prev.creditCards.map((c) =>
+                c.id === editingCardId ? previousCard! : c
+              ),
+            };
+          }
+          return {
+            ...prev,
+            creditCards: prev.creditCards.filter((c) => c.id !== tempId),
+          };
+        });
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : "Não foi possível salvar o cartão agora.",
+        };
+      }
+    },
+    []
+  );
+
+  const saveCardInvoiceOptimistic = useCallback(
+    async (
+      cardId: string,
+      monthKey: string,
+      payload: { amount?: number; paid?: boolean }
+    ): Promise<{ ok: boolean; error?: string; invoice?: CardInvoice }> => {
+      const now = new Date().toISOString();
+      const previousInvoice = dataRef.current?.cardInvoices.find(
+        (inv) => inv.cardId === cardId && inv.monthKey === monthKey
+      );
+      const resolvedAmount =
+        payload.amount !== undefined
+          ? Math.max(0, Number(payload.amount))
+          : Number(previousInvoice?.amount ?? 0);
+      const resolvedPaid =
+        payload.paid !== undefined
+          ? payload.paid
+          : Boolean(previousInvoice?.paid ?? false);
+
+      setData((prev) => {
+        if (!prev) return prev;
+        const existing = prev.cardInvoices.find(
+          (inv) => inv.cardId === cardId && inv.monthKey === monthKey
+        );
+
+        const nextInvoices = existing
+          ? prev.cardInvoices.map((inv) =>
+              inv.cardId === cardId && inv.monthKey === monthKey
+                ? {
+                    ...inv,
+                    amount: resolvedAmount,
+                    paid: resolvedPaid,
+                    updatedAt: now,
+                  }
+                : inv
+            )
+          : [
+              ...prev.cardInvoices,
+              {
+                id: `__opt_inv__${cardId}_${monthKey}`,
+                userId: prev.profile.userId,
+                cardId,
+                monthKey,
+                amount: resolvedAmount,
+                paid: resolvedPaid,
+                updatedAt: now,
+              },
+            ];
+        return { ...prev, cardInvoices: nextInvoices };
+      });
+
+      try {
+        const res = await fetch(`/api/cards/${cardId}/invoice`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          // Envia amount e paid juntos para o servidor fazer um único upsert sem SELECT extra
+          body: JSON.stringify({
+            monthKey,
+            amount: resolvedAmount,
+            paid: resolvedPaid,
+          }),
+        });
+        if (!res.ok) {
+          const errJson = await res.json().catch(() => ({}));
+          throw new Error(
+            errJson.error || "Não foi possível salvar a fatura agora."
+          );
+        }
+        const saved = (await res.json()) as CardInvoice;
+        setData((prev) => {
+          if (!prev) return prev;
+          const exists = prev.cardInvoices.some(
+            (inv) => inv.cardId === cardId && inv.monthKey === monthKey
+          );
+          return {
+            ...prev,
+            cardInvoices: exists
+              ? prev.cardInvoices.map((inv) =>
+                  inv.cardId === cardId && inv.monthKey === monthKey
+                    ? saved
+                    : inv
+                )
+              : [...prev.cardInvoices, saved],
+          };
+        });
+        return { ok: true, invoice: saved };
+      } catch (err) {
+        setData((prev) => {
+          if (!prev) return prev;
+          if (previousInvoice) {
+            return {
+              ...prev,
+              cardInvoices: prev.cardInvoices.map((inv) =>
+                inv.cardId === cardId && inv.monthKey === monthKey
+                  ? previousInvoice!
+                  : inv
+              ),
+            };
+          }
+          return {
+            ...prev,
+            cardInvoices: prev.cardInvoices.filter(
+              (inv) => !(inv.cardId === cardId && inv.monthKey === monthKey)
+            ),
+          };
+        });
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : "Não foi possível salvar a fatura agora.",
+        };
+      }
+    },
+    []
+  );
+
   const toggleResolutionNodeOptimistic = useCallback(
     async (nodeId: string, completed: boolean) => {
       const prevSnapshot = data;
       const targetNode = data?.resolutionNodes.find((n) => n.id === nodeId);
       const wasCompleted = Boolean(targetNode?.completed);
+      const substCheck =
+        !wasCompleted && completed && targetNode
+          ? isResolutionNodeSubstantive(
+              targetNode,
+              data?.resolutionNodes ?? [],
+              Date.now()
+            )
+          : null;
+      const existingResEvent = (data?.rewards?.events ?? []).find(
+        (e) => e.sourceKey === `resolution_node:${nodeId}`
+      );
       const pts = targetNode ? pointsForResolutionNode(targetNode.kind) : 0;
       const pointsDelta =
         !wasCompleted && completed
-          ? pts
+          ? substCheck?.eligible
+            ? pts
+            : 0
           : wasCompleted && !completed
-            ? -pts
+            ? -(existingResEvent?.points ?? 0)
             : 0;
 
       setData((prev) =>
@@ -909,16 +1407,34 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
           : prev
       );
 
-      if (pointsDelta > 0 && targetNode) {
-        showRewardToast({
-          pointsDelta,
-          title: targetNode.title,
-          subtitle:
-            targetNode.kind === "main"
-              ? "Meta principal concluída!"
-              : "Sub-meta concluída.",
-          kind: targetNode.kind === "main" ? "milestone" : "points",
-        });
+      if (!wasCompleted && completed && targetNode) {
+        if (pointsDelta > 0) {
+          showRewardToast({
+            pointsDelta,
+            title: targetNode.title,
+            subtitle:
+              targetNode.kind === "main"
+                ? "Meta principal concluída!"
+                : "Sub-meta concluída.",
+            kind: targetNode.kind === "main" ? "milestone" : "points",
+          });
+        } else if (substCheck?.reason === "needs_subgoals") {
+          showRewardToast({
+            pointsDelta: 0,
+            title: targetNode.title,
+            subtitle:
+              "Conclua ao menos 2 sub-metas no quadro para pontuar a Meta Principal.",
+            kind: "points",
+          });
+        } else if (substCheck?.reason === "immature") {
+          showRewardToast({
+            pointsDelta: 0,
+            title: targetNode.title,
+            subtitle:
+              "Metas Principais pontuam após 15 min de criação no Mapa.",
+            kind: "points",
+          });
+        }
       }
 
       try {
@@ -928,7 +1444,7 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
           body: JSON.stringify({ completed }),
         });
         if (!res.ok) throw new Error("Falha ao atualizar resolução");
-        if (pointsDelta !== 0) {
+        if (wasCompleted !== completed) {
           void refreshRewards();
         }
       } catch {
@@ -1291,11 +1807,13 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
         transaction: `/api/transactions/${card.entityId}`,
         savings_goal: `/api/goals/${card.entityId}`,
         subscription: `/api/subscriptions/${card.entityId}`,
+        credit_card: `/api/cards/${card.entityId}`,
         task: `/api/tasks/${card.entityId}`,
         reminder: `/api/reminders/${card.entityId}`,
         habit: `/api/habits/${card.entityId}`,
         meal: `/api/meals/${card.entityId}`,
         journal: `/api/journal/${card.entityId}`,
+        resolution_board: `/api/resolutions/boards/${card.entityId}`,
         resolution_node: `/api/resolutions/nodes/${card.entityId}`,
         reward: `/api/rewards/${card.entityId}`,
       };
@@ -1318,6 +1836,7 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
         loading,
         sendingChat,
         pendingChat,
+        failedChatMessages,
         activeTab,
         setActiveTab,
         financeSubTab,
@@ -1343,12 +1862,16 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
         purchaseCosmeticOptimistic,
         redeemRewardOptimistic,
         sendChat,
+        retryFailedChat,
+        dismissFailedChat,
         clearChat,
         undoActionCard,
         toggleHabitOptimistic,
         toggleReminderOptimistic,
         setTaskStatusOptimistic,
         toggleBillPaymentOptimistic,
+        saveCreditCardOptimistic,
+        saveCardInvoiceOptimistic,
         toggleResolutionNodeOptimistic,
       }}
     >
