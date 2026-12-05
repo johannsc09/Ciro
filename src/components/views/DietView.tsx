@@ -552,58 +552,117 @@ export function DietView() {
             )}
           </div>
 
-          <div className="grid gap-2.5 sm:grid-cols-4 lg:grid-cols-8">
-            <select
-              value={mealTypeHint}
-              onChange={(e) => setMealTypeHint(e.target.value as MealType)}
-              className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
-            >
-              <option value="breakfast">Café da manhã</option>
-              <option value="lunch">Almoço</option>
-              <option value="dinner">Jantar</option>
-              <option value="snack">Lanche</option>
-            </select>
-            <input
-              type="text"
-              required
-              aria-label="Nome da refeição"
-              placeholder="Ex.: Omelete"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] sm:col-span-2 lg:col-span-2"
-            />
-            <input
-              type="number"
-              required
-              placeholder="Kcal"
-              value={calories}
-              onChange={(e) => setCalories(e.target.value)}
-              className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
-            />
-            <input
-              type="number"
-              placeholder="Prot (g)"
-              value={proteinG}
-              onChange={(e) => setProteinG(e.target.value)}
-              className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
-            />
-            <input
-              type="number"
-              placeholder="Carb (g)"
-              value={carbsG}
-              onChange={(e) => setCarbsG(e.target.value)}
-              className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
-            />
-            <input
-              type="number"
-              placeholder="Gord (g)"
-              value={fatG}
-              onChange={(e) => setFatG(e.target.value)}
-              className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
-            />
+          <div className="grid items-end gap-2.5 sm:grid-cols-4 lg:grid-cols-8">
+            <div className="flex min-w-0 flex-col gap-1">
+              <label
+                htmlFor="meal-type"
+                className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+              >
+                Refeição
+              </label>
+              <select
+                id="meal-type"
+                value={mealTypeHint}
+                onChange={(e) => setMealTypeHint(e.target.value as MealType)}
+                className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
+              >
+                <option value="breakfast">Café da manhã</option>
+                <option value="lunch">Almoço</option>
+                <option value="dinner">Jantar</option>
+                <option value="snack">Lanche</option>
+              </select>
+            </div>
+
+            <div className="flex min-w-0 flex-col gap-1 sm:col-span-2 lg:col-span-2">
+              <label
+                htmlFor="meal-name"
+                className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+              >
+                O que você comeu
+              </label>
+              <input
+                id="meal-name"
+                type="text"
+                required
+                placeholder="Ex.: Omelete"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+              />
+            </div>
+
+            <div className="flex min-w-0 flex-col gap-1">
+              <label
+                htmlFor="meal-kcal"
+                className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+              >
+                Calorias (kcal)
+              </label>
+              <input
+                id="meal-kcal"
+                type="number"
+                required
+                placeholder="0"
+                value={calories}
+                onChange={(e) => setCalories(e.target.value)}
+                className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+              />
+            </div>
+
+            <div className="flex min-w-0 flex-col gap-1">
+              <label
+                htmlFor="meal-prot"
+                className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+              >
+                Proteína (g)
+              </label>
+              <input
+                id="meal-prot"
+                type="number"
+                placeholder="0"
+                value={proteinG}
+                onChange={(e) => setProteinG(e.target.value)}
+                className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+              />
+            </div>
+
+            <div className="flex min-w-0 flex-col gap-1">
+              <label
+                htmlFor="meal-carb"
+                className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+              >
+                Carboidrato (g)
+              </label>
+              <input
+                id="meal-carb"
+                type="number"
+                placeholder="0"
+                value={carbsG}
+                onChange={(e) => setCarbsG(e.target.value)}
+                className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+              />
+            </div>
+
+            <div className="flex min-w-0 flex-col gap-1">
+              <label
+                htmlFor="meal-fat"
+                className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+              >
+                Gordura (g)
+              </label>
+              <input
+                id="meal-fat"
+                type="number"
+                placeholder="0"
+                value={fatG}
+                onChange={(e) => setFatG(e.target.value)}
+                className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+              />
+            </div>
+
             <button
               type="submit"
-              className="flex min-h-[40px] items-center justify-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
+              className="flex min-h-[40px] w-full items-center justify-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
             >
               {editingMeal ? (
                 <Check aria-hidden={true} className="h-3.5 w-3.5" />

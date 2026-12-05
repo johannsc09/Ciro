@@ -584,36 +584,52 @@ export function RewardsView() {
                       ))}
                     </div>
                     <div className="grid grid-cols-2 gap-2 pt-1">
-                      <input
-                        type="number"
-                        min={0}
-                        max={100000}
-                        step={10}
-                        aria-label="Pontos necessários"
-                        value={costPoints}
-                        onChange={(e) =>
-                          setCostPoints(Math.max(0, Number(e.target.value) || 0))
-                        }
-                        className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs tabular-nums text-[var(--ink-primary)]"
-                      />
-                      <select
-                        aria-label="Categoria da recompensa"
-                        value={category}
-                        onChange={(e) =>
-                          setCategory(e.target.value as RewardCategory)
-                        }
-                        className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs text-[var(--ink-primary)]"
-                      >
-                        {(
-                          Object.entries(CATEGORY_LABELS) as Array<
-                            [RewardCategory, string]
-                          >
-                        ).map(([k, label]) => (
-                          <option key={k} value={k}>
-                            {label}
-                          </option>
-                        ))}
-                      </select>
+                      <div className="flex min-w-0 flex-col gap-1">
+                        <label
+                          htmlFor="reward-cost-points"
+                          className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                        >
+                          Pontos necessários
+                        </label>
+                        <input
+                          id="reward-cost-points"
+                          type="number"
+                          min={0}
+                          max={100000}
+                          step={10}
+                          value={costPoints}
+                          onChange={(e) =>
+                            setCostPoints(Math.max(0, Number(e.target.value) || 0))
+                          }
+                          className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs tabular-nums text-[var(--ink-primary)]"
+                        />
+                      </div>
+                      <div className="flex min-w-0 flex-col gap-1">
+                        <label
+                          htmlFor="reward-category"
+                          className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                        >
+                          Categoria
+                        </label>
+                        <select
+                          id="reward-category"
+                          value={category}
+                          onChange={(e) =>
+                            setCategory(e.target.value as RewardCategory)
+                          }
+                          className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs text-[var(--ink-primary)]"
+                        >
+                          {(
+                            Object.entries(CATEGORY_LABELS) as Array<
+                              [RewardCategory, string]
+                            >
+                          ).map(([k, label]) => (
+                            <option key={k} value={k}>
+                              {label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     </div>
                   </div>
 

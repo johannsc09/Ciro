@@ -72,19 +72,24 @@ export function HabitsView() {
           onSubmit={handleAddHabit}
           className="ciro-reveal ciro-reveal-2 space-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4"
         >
-          <div className="flex flex-wrap gap-2.5">
-            <label htmlFor="new-habit-input" className="sr-only">
-              Nome do novo hábito
-            </label>
-            <input
-              id="new-habit-input"
-              type="text"
-              required
-              placeholder="Ex.: Meditar 10 min"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="min-h-[42px] min-w-0 flex-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
-            />
+          <div className="flex flex-wrap items-end gap-2.5">
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <label
+                htmlFor="new-habit-input"
+                className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+              >
+                Nome do hábito
+              </label>
+              <input
+                id="new-habit-input"
+                type="text"
+                required
+                placeholder="Ex.: Meditar 10 min"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+              />
+            </div>
             <button
               type="submit"
               className="flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"

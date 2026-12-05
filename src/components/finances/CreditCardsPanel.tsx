@@ -175,68 +175,127 @@ export function CreditCardsPanel({
           )}
         </div>
 
-        <div className="grid gap-2.5 sm:grid-cols-4 lg:grid-cols-7">
-          <input
-            type="text"
-            required
-            aria-label="Nome do cartão"
-            placeholder="Ex.: Nubank"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
-          />
-          <select
-            value={brand}
-            onChange={(e) => setBrand(e.target.value)}
-            className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
-          >
-            <option value="Mastercard">Mastercard</option>
-            <option value="Visa">Visa</option>
-            <option value="Elo">Elo</option>
-            <option value="Amex">Amex</option>
-          </select>
-          <input
-            type="number"
-            step="0.01"
-            placeholder="Limite (R$)"
-            value={creditLimit}
-            onChange={(e) => setCreditLimit(e.target.value)}
-            className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
-          />
-          <input
-            type="number"
-            min={1}
-            max={31}
-            placeholder="Dia fecha"
-            title="Dia de fechamento da fatura"
-            value={closingDay}
-            onChange={(e) => setClosingDay(e.target.value)}
-            className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
-          />
-          <input
-            type="number"
-            min={1}
-            max={31}
-            placeholder="Dia vence"
-            title="Dia de vencimento da fatura"
-            value={dueDay}
-            onChange={(e) => setDueDay(e.target.value)}
-            className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
-          />
-          <select
-            value={color}
-            onChange={(e) => setColor(e.target.value)}
-            className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
-          >
-            <option value="amber">Terracota</option>
-            <option value="emerald">Sálvia</option>
-            <option value="sky">Azul</option>
-            <option value="violet">Ameixa</option>
-            <option value="zinc">Carvão</option>
-          </select>
+        <div className="grid items-end gap-2.5 sm:grid-cols-4 lg:grid-cols-7">
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="card-name"
+              className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+            >
+              Nome do cartão
+            </label>
+            <input
+              id="card-name"
+              type="text"
+              required
+              placeholder="Ex.: Nubank"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+            />
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="card-brand"
+              className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+            >
+              Bandeira
+            </label>
+            <select
+              id="card-brand"
+              value={brand}
+              onChange={(e) => setBrand(e.target.value)}
+              className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
+            >
+              <option value="Mastercard">Mastercard</option>
+              <option value="Visa">Visa</option>
+              <option value="Elo">Elo</option>
+              <option value="Amex">Amex</option>
+            </select>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="card-limit"
+              className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+            >
+              Limite (R$)
+            </label>
+            <input
+              id="card-limit"
+              type="number"
+              step="0.01"
+              placeholder="0,00"
+              value={creditLimit}
+              onChange={(e) => setCreditLimit(e.target.value)}
+              className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+            />
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="card-closing"
+              className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+            >
+              Dia fechamento
+            </label>
+            <input
+              id="card-closing"
+              type="number"
+              min={1}
+              max={31}
+              placeholder="1 a 31"
+              title="Dia de fechamento da fatura"
+              value={closingDay}
+              onChange={(e) => setClosingDay(e.target.value)}
+              className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
+            />
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="card-due"
+              className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+            >
+              Dia vencimento
+            </label>
+            <input
+              id="card-due"
+              type="number"
+              min={1}
+              max={31}
+              placeholder="1 a 31"
+              title="Dia de vencimento da fatura"
+              value={dueDay}
+              onChange={(e) => setDueDay(e.target.value)}
+              className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
+            />
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="card-color"
+              className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+            >
+              Cor do cartão
+            </label>
+            <select
+              id="card-color"
+              value={color}
+              onChange={(e) => setColor(e.target.value)}
+              className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
+            >
+              <option value="amber">Terracota</option>
+              <option value="emerald">Sálvia</option>
+              <option value="sky">Azul</option>
+              <option value="violet">Ameixa</option>
+              <option value="zinc">Carvão</option>
+            </select>
+          </div>
+
           <button
             type="submit"
-            className="flex min-h-[40px] items-center justify-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
+            className="flex min-h-[40px] w-full items-center justify-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
           >
             <Plus aria-hidden={true} className="h-3.5 w-3.5" />
             <span>{editingCard ? "Salvar" : "Adicionar"}</span>

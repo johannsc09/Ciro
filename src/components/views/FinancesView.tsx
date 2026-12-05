@@ -41,6 +41,8 @@ import {
   type ChartSeriesPoint,
 } from "@/components/finances/FinanceCharts";
 import { CreditCardsPanel } from "@/components/finances/CreditCardsPanel";
+import { EditorModal } from "@/components/ui/EditorModal";
+import { CollapsibleCreatePanel } from "@/components/ui/CollapsibleCreatePanel";
 
 const MONTH_NAMES = [
   "Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho",
@@ -92,14 +94,15 @@ export function FinancesView() {
 
   const selectedMonthKey = `${selectedYear}-${String(selectedMonth + 1).padStart(2, "0")}`;
 
-  // Renda fixa mensal editável
+  // Renda fixa mensal editável (modal separado)
   const [editingIncome, setEditingIncome] = useState(false);
   const [incomePersonalDraft, setIncomePersonalDraft] = useState("");
   const [incomeBusinessDraft, setIncomeBusinessDraft] = useState("");
   const [incomeError, setIncomeError] = useState<string | null>(null);
+  const [savingIncome, setSavingIncome] = useState(false);
 
-  // Lançamentos form & edit
-  const [editingTx, setEditingTx] = useState<Transaction | null>(null);
+  // Lançamentos: criar (expansível) e editar (modal isolado)
+  const [createTxOpen, setCreateTxOpen] = useState(false);
   const [txType, setTxType] = useState<TransactionType>("expense");
   const [txScope, setTxScope] = useState<FinanceScope>("personal");
   const [txAmount, setTxAmount] = useState("");
@@ -110,8 +113,18 @@ export function FinancesView() {
   const [txSearch, setTxSearch] = useState("");
   const [txTypeFilter, setTxTypeFilter] = useState<"all" | TransactionType>("all");
 
-  // Contas Fixas / Estimativas Mensais form & edit
-  const [editingBill, setEditingBill] = useState<Subscription | null>(null);
+  const [editingTx, setEditingTx] = useState<Transaction | null>(null);
+  const [editTxType, setEditTxType] = useState<TransactionType>("expense");
+  const [editTxScope, setEditTxScope] = useState<FinanceScope>("personal");
+  const [editTxAmount, setEditTxAmount] = useState("");
+  const [editTxCategory, setEditTxCategory] = useState("Alimentação");
+  const [editTxDesc, setEditTxDesc] = useState("");
+  const [editTxSubscriptionId, setEditTxSubscriptionId] = useState("");
+  const [editTxDate, setEditTxDate] = useState(todayDateKey);
+  const [savingEditTx, setSavingEditTx] = useState(false);
+
+  // Contas Fixas / Estimativas Mensais: criar (expansível) e editar (modal isolado)
+  const [createBillOpen, setCreateBillOpen] = useState(false);
   const [billKind, setBillKind] = useState<SubscriptionKind>("fixed");
   const [billName, setBillName] = useState("");
   const [billAmount, setBillAmount] = useState("");
@@ -120,8 +133,18 @@ export function FinancesView() {
   const [billCycle, setBillCycle] = useState<"monthly" | "yearly">("monthly");
   const [billScope, setBillScope] = useState<FinanceScope>("personal");
 
-  // Metas form & edit
-  const [editingGoal, setEditingGoal] = useState<SavingsGoal | null>(null);
+  const [editingBill, setEditingBill] = useState<Subscription | null>(null);
+  const [editBillKind, setEditBillKind] = useState<SubscriptionKind>("fixed");
+  const [editBillName, setEditBillName] = useState("");
+  const [editBillAmount, setEditBillAmount] = useState("");
+  const [editBillDay, setEditBillDay] = useState("10");
+  const [editBillCategory, setEditBillCategory] = useState("Moradia");
+  const [editBillCycle, setEditBillCycle] = useState<"monthly" | "yearly">("monthly");
+  const [editBillScope, setEditBillScope] = useState<FinanceScope>("personal");
+  const [savingEditBill, setSavingEditBill] = useState(false);
+
+  // Metas: criar (expansível) e editar (modal isolado)
+  const [createGoalOpen, setCreateGoalOpen] = useState(false);
   const [goalName, setGoalName] = useState("");
   const [goalTarget, setGoalTarget] = useState("");
   const [goalCurrent, setGoalCurrent] = useState("");
@@ -130,6 +153,14 @@ export function FinancesView() {
   const [goalBalanceDrafts, setGoalBalanceDrafts] = useState<Record<string, string>>({});
   const [goalSavingId, setGoalSavingId] = useState<string | null>(null);
   const [goalActionNote, setGoalActionNote] = useState<Record<string, string>>({});
+
+  const [editingGoal, setEditingGoal] = useState<SavingsGoal | null>(null);
+  const [editGoalName, setEditGoalName] = useState("");
+  const [editGoalTarget, setEditGoalTarget] = useState("");
+  const [editGoalCurrent, setEditGoalCurrent] = useState("");
+  const [editGoalDeadline, setEditGoalDeadline] = useState("");
+  const [editGoalScope, setEditGoalScope] = useState<FinanceScope>("personal");
+  const [savingEditGoal, setSavingEditGoal] = useState(false);
 
   const handleGoalBalanceAction = async (
     goal: SavingsGoal,
@@ -486,26 +517,31 @@ export function FinancesView() {
   const handleSaveIncome = async (e: React.FormEvent) => {
     e.preventDefault();
     setIncomeError(null);
-    const res = await fetch("/api/profile", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        monthlyIncomePersonal: Number(incomePersonalDraft.replace(",", ".")) || 0,
-        monthlyIncomeBusiness: Number(incomeBusinessDraft.replace(",", ".")) || 0,
-      }),
-    });
-    if (!res.ok) {
-      const j = await res.json().catch(() => ({}));
-      setIncomeError(
-        j.error || "Rode migration_etapa3_finances.sql no Supabase para salvar renda fixa."
-      );
-      return;
+    setSavingIncome(true);
+    try {
+      const res = await fetch("/api/profile", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          monthlyIncomePersonal: Number(incomePersonalDraft.replace(",", ".")) || 0,
+          monthlyIncomeBusiness: Number(incomeBusinessDraft.replace(",", ".")) || 0,
+        }),
+      });
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        setIncomeError(
+          j.error || "Não foi possível salvar a renda fixa mensal."
+        );
+        return;
+      }
+      setEditingIncome(false);
+      await refresh();
+    } finally {
+      setSavingIncome(false);
     }
-    setEditingIncome(false);
-    await refresh();
   };
 
-  const handleSaveTx = async (e: React.FormEvent) => {
+  const handleCreateTx = async (e: React.FormEvent) => {
     e.preventDefault();
     const amount = Number(txAmount.replace(",", "."));
     if (!amount || !txDesc.trim()) return;
@@ -513,56 +549,71 @@ export function FinancesView() {
     const linkedSubId =
       txType === "expense" && txSubscriptionId ? txSubscriptionId : null;
 
-    if (editingTx) {
+    await fetch("/api/transactions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        scope: txScope,
+        type: txType,
+        amount,
+        category: txCategory.trim() || "Outros",
+        description: txDesc.trim(),
+        subscriptionId: linkedSubId,
+        occurredAt,
+      }),
+    });
+    setTxAmount("");
+    setTxDesc("");
+    setTxSubscriptionId("");
+    setCreateTxOpen(false);
+    await refresh();
+  };
+
+  const handleUpdateTx = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingTx) return;
+    const amount = Number(editTxAmount.replace(",", "."));
+    if (!amount || !editTxDesc.trim()) return;
+    const occurredAt = `${editTxDate}T12:00:00-03:00`;
+    const linkedSubId =
+      editTxType === "expense" && editTxSubscriptionId
+        ? editTxSubscriptionId
+        : null;
+
+    setSavingEditTx(true);
+    try {
       await fetch(`/api/transactions/${editingTx.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          scope: txScope,
-          type: txType,
+          scope: editTxScope,
+          type: editTxType,
           amount,
-          category: txCategory.trim() || "Outros",
-          description: txDesc.trim(),
+          category: editTxCategory.trim() || "Outros",
+          description: editTxDesc.trim(),
           subscriptionId: linkedSubId,
           occurredAt,
         }),
       });
       setEditingTx(null);
-    } else {
-      await fetch("/api/transactions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          scope: txScope,
-          type: txType,
-          amount,
-          category: txCategory.trim() || "Outros",
-          description: txDesc.trim(),
-          subscriptionId: linkedSubId,
-          occurredAt,
-        }),
-      });
+      await refresh();
+    } finally {
+      setSavingEditTx(false);
     }
-    setTxAmount("");
-    setTxDesc("");
-    setTxSubscriptionId("");
-    await refresh();
   };
 
   const startEditTx = (tx: Transaction) => {
     setEditingTx(tx);
-    setTxType(tx.type);
-    setTxScope(tx.scope);
-    setTxAmount(String(tx.amount));
-    setTxCategory(tx.category);
-    setTxDesc(tx.description);
-    setTxSubscriptionId(tx.subscriptionId ?? "");
-    setTxDate(toDateKeyBR(tx.occurredAt));
-    setSubTab("tx");
+    setEditTxType(tx.type);
+    setEditTxScope(tx.scope);
+    setEditTxAmount(String(tx.amount));
+    setEditTxCategory(tx.category);
+    setEditTxDesc(tx.description);
+    setEditTxSubscriptionId(tx.subscriptionId ?? "");
+    setEditTxDate(toDateKeyBR(tx.occurredAt));
   };
 
   const startLogExpenseForBill = (bill: Subscription) => {
-    setEditingTx(null);
     setTxType("expense");
     setTxScope(bill.scope);
     setTxCategory(bill.category);
@@ -570,106 +621,141 @@ export function FinancesView() {
     setTxAmount("");
     setTxSubscriptionId(bill.id);
     setTxDate(todayDateKey);
+    setCreateTxOpen(true);
     setSubTab("tx");
   };
 
-  const handleSaveBill = async (e: React.FormEvent) => {
+  const handleCreateBill = async (e: React.FormEvent) => {
     e.preventDefault();
     const amount = Number(billAmount.replace(",", "."));
     if (!amount || !billName.trim()) return;
 
-    const payload = {
-      scope: billScope,
-      kind: billKind,
-      name: billName.trim(),
-      amount,
-      billingDay:
-        billKind === "budget"
-          ? 1
-          : Math.min(31, Math.max(1, Number(billDay) || 1)),
-      billingCycle: billCycle,
-      category:
-        billCategory.trim() || (billKind === "budget" ? "Estimativa" : "Fixas"),
-    };
+    await fetch("/api/subscriptions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        scope: billScope,
+        kind: billKind,
+        name: billName.trim(),
+        amount,
+        billingDay:
+          billKind === "budget"
+            ? 1
+            : Math.min(31, Math.max(1, Number(billDay) || 1)),
+        billingCycle: billCycle,
+        category:
+          billCategory.trim() || (billKind === "budget" ? "Estimativa" : "Fixas"),
+      }),
+    });
+    setBillName("");
+    setBillAmount("");
+    setCreateBillOpen(false);
+    await refresh();
+  };
 
-    if (editingBill) {
+  const handleUpdateBill = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingBill) return;
+    const amount = Number(editBillAmount.replace(",", "."));
+    if (!amount || !editBillName.trim()) return;
+
+    setSavingEditBill(true);
+    try {
       await fetch(`/api/subscriptions/${editingBill.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          scope: editBillScope,
+          kind: editBillKind,
+          name: editBillName.trim(),
+          amount,
+          billingDay:
+            editBillKind === "budget"
+              ? 1
+              : Math.min(31, Math.max(1, Number(editBillDay) || 1)),
+          billingCycle: editBillCycle,
+          category:
+            editBillCategory.trim() ||
+            (editBillKind === "budget" ? "Estimativa" : "Fixas"),
+        }),
       });
       setEditingBill(null);
-    } else {
-      await fetch("/api/subscriptions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
+      await refresh();
+    } finally {
+      setSavingEditBill(false);
     }
-    setBillName("");
-    setBillAmount("");
-    await refresh();
   };
 
   const startEditBill = (b: Subscription) => {
     setEditingBill(b);
-    setBillKind(b.kind === "budget" ? "budget" : "fixed");
-    setBillName(b.name);
-    setBillAmount(String(b.amount));
-    setBillDay(String(b.billingDay));
-    setBillCategory(b.category);
-    setBillCycle(b.billingCycle);
-    setBillScope(b.scope);
-    setSubTab("bills");
+    setEditBillKind(b.kind === "budget" ? "budget" : "fixed");
+    setEditBillName(b.name);
+    setEditBillAmount(String(b.amount));
+    setEditBillDay(String(b.billingDay));
+    setEditBillCategory(b.category);
+    setEditBillCycle(b.billingCycle);
+    setEditBillScope(b.scope);
   };
 
-  const handleSaveGoal = async (e: React.FormEvent) => {
+  const handleCreateGoal = async (e: React.FormEvent) => {
     e.preventDefault();
     const targetAmount = Number(goalTarget.replace(",", "."));
     const currentAmount = Number(goalCurrent.replace(",", ".")) || 0;
     if (!targetAmount || !goalName.trim()) return;
 
-    if (editingGoal) {
-      await fetch(`/api/goals/${editingGoal.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: goalName.trim(),
-          scope: goalScope,
-          targetAmount,
-          currentAmount,
-          deadline: goalDeadline || null,
-        }),
-      });
-      setEditingGoal(null);
-    } else {
-      await fetch("/api/goals", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          scope: goalScope,
-          name: goalName.trim(),
-          targetAmount,
-          currentAmount,
-          deadline: goalDeadline || null,
-        }),
-      });
-    }
+    await fetch("/api/goals", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        scope: goalScope,
+        name: goalName.trim(),
+        targetAmount,
+        currentAmount,
+        deadline: goalDeadline || null,
+      }),
+    });
     setGoalName("");
     setGoalTarget("");
     setGoalCurrent("");
     setGoalDeadline("");
+    setCreateGoalOpen(false);
     await refresh();
+  };
+
+  const handleUpdateGoal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingGoal) return;
+    const targetAmount = Number(editGoalTarget.replace(",", "."));
+    const currentAmount = Number(editGoalCurrent.replace(",", ".")) || 0;
+    if (!targetAmount || !editGoalName.trim()) return;
+
+    setSavingEditGoal(true);
+    try {
+      await fetch(`/api/goals/${editingGoal.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: editGoalName.trim(),
+          scope: editGoalScope,
+          targetAmount,
+          currentAmount,
+          deadline: editGoalDeadline || null,
+        }),
+      });
+      setEditingGoal(null);
+      await refresh();
+    } finally {
+      setSavingEditGoal(false);
+    }
   };
 
   const startEditGoal = (g: SavingsGoal) => {
     setEditingGoal(g);
-    setGoalName(g.name);
-    setGoalTarget(String(g.targetAmount));
-    setGoalCurrent(String(g.currentAmount));
-    setGoalDeadline(g.deadline ?? "");
-    setGoalScope(g.scope);
-    setSubTab("goals");
+    setEditGoalName(g.name);
+    setEditGoalTarget(String(g.targetAmount));
+    setEditGoalCurrent(String(g.currentAmount));
+    setEditGoalDeadline(g.deadline ?? "");
+    setEditGoalScope(g.scope);
   };
 
   const periodTitle =
@@ -812,70 +898,6 @@ export function FinancesView() {
             />
           </button>
         </div>
-
-        {/* Inline Editor de Renda Fixa */}
-        {editingIncome && (
-          <form
-            onSubmit={handleSaveIncome}
-            className="space-y-3 rounded-2xl border border-[var(--accent)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-elevated)]"
-          >
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-[var(--ink-primary)]">
-                Configurar Renda Fixa Mensal (Salário / Pró-labore)
-              </span>
-              <button
-                type="button"
-                onClick={() => setEditingIncome(false)}
-                aria-label="Fechar editor de renda fixa"
-                className="p-1 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-              >
-                <X aria-hidden={true} className="h-4 w-4" />
-              </button>
-            </div>
-            {incomeError && (
-              <div
-                role="alert"
-                className="rounded-lg border border-[var(--clay-border)] bg-[var(--clay-bg)] px-3 py-1.5 text-xs font-medium text-[var(--clay-ink)]"
-              >
-                {incomeError}
-              </div>
-            )}
-            <div className="grid gap-2.5 sm:grid-cols-3">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
-                  Renda Pessoal / mês (R$)
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={incomePersonalDraft}
-                  onChange={(e) => setIncomePersonalDraft(e.target.value)}
-                  className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
-                  Renda Negócio / mês (R$)
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={incomeBusinessDraft}
-                  onChange={(e) => setIncomeBusinessDraft(e.target.value)}
-                  className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
-                />
-              </div>
-              <div className="flex items-end">
-                <button
-                  type="submit"
-                  className="min-h-[40px] w-full rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
-                >
-                  Salvar Renda Fixa
-                </button>
-              </div>
-            </div>
-          </form>
-        )}
 
         {/* Faixa de Resumo Financeiro */}
         <div className="ciro-reveal ciro-reveal-3 grid grid-cols-2 divide-y divide-[var(--border-subtle)] overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] lg:grid-cols-4 lg:divide-x lg:divide-y-0">
@@ -1182,149 +1204,187 @@ export function FinancesView() {
         {/* SUBTAB 2: LANÇAMENTOS */}
         {subTab === "tx" && (
           <div className="ciro-reveal ciro-reveal-5 space-y-4">
-            <form
-              onSubmit={handleSaveTx}
-              className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4"
+            <CollapsibleCreatePanel
+              open={createTxOpen}
+              onOpen={() => setCreateTxOpen(true)}
+              onClose={() => setCreateTxOpen(false)}
+              buttonLabel="Novo lançamento"
+              title="Novo Lançamento"
             >
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-[var(--ink-primary)]">
-                  {editingTx
-                    ? `Editando lançamento: ${editingTx.description}`
-                    : "Novo Lançamento"}
-                </span>
-                {editingTx && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingTx(null);
-                      setTxDesc("");
-                      setTxAmount("");
-                      setTxSubscriptionId("");
-                    }}
-                    className="inline-flex items-center gap-1 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                  >
-                    <X aria-hidden={true} className="h-3.5 w-3.5" />
-                    Cancelar edição
-                  </button>
-                )}
-              </div>
-
-              <div className="grid gap-2.5 sm:grid-cols-3 lg:grid-cols-7">
-                <select
-                  value={txType}
-                  onChange={(e) => {
-                    const nextType = e.target.value as TransactionType;
-                    setTxType(nextType);
-                    if (nextType === "income") setTxSubscriptionId("");
-                  }}
-                  className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
-                >
-                  <option value="expense">Despesa</option>
-                  <option value="income">Receita</option>
-                </select>
-                <select
-                  value={txScope}
-                  onChange={(e) => setTxScope(e.target.value as FinanceScope)}
-                  className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
-                >
-                  <option value="personal">Pessoal</option>
-                  <option value="business">Negócio</option>
-                </select>
-                <input
-                  type="number"
-                  step="0.01"
-                  required
-                  placeholder="Valor (R$)"
-                  value={txAmount}
-                  onChange={(e) => setTxAmount(e.target.value)}
-                  className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
-                />
-                <input
-                  type="text"
-                  aria-label="Categoria"
-                  placeholder="Ex.: Mercado"
-                  value={txCategory}
-                  onChange={(e) => setTxCategory(e.target.value)}
-                  className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
-                />
-                <input
-                  type="text"
-                  required
-                  aria-label="Descrição"
-                  placeholder="Ex.: Almoço"
-                  value={txDesc}
-                  onChange={(e) => setTxDesc(e.target.value)}
-                  className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
-                />
-                <input
-                  type="date"
-                  value={txDate}
-                  onChange={(e) => setTxDate(e.target.value)}
-                  className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
-                />
-                <button
-                  type="submit"
-                  className="flex min-h-[40px] items-center justify-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
-                >
-                  {editingTx ? (
-                    <Check aria-hidden={true} className="h-3.5 w-3.5" />
-                  ) : (
-                    <Plus aria-hidden={true} className="h-3.5 w-3.5" />
-                  )}
-                  <span>{editingTx ? "Salvar" : "Adicionar"}</span>
-                </button>
-              </div>
-
-              {txType === "expense" &&
-                scopedBills.some((b) => b.active) && (
-                  <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2">
+              <form onSubmit={handleCreateTx} className="space-y-3">
+                <div className="grid items-end gap-2.5 sm:grid-cols-3 lg:grid-cols-7">
+                  <div className="flex min-w-0 flex-col gap-1">
                     <label
-                      htmlFor="tx-bill-link"
-                      className="text-[11px] font-semibold text-[var(--ink-secondary)]"
+                      htmlFor="tx-type"
+                      className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
                     >
-                      Abater de uma conta / estimativa mensal (opcional):
+                      Tipo
                     </label>
                     <select
-                      id="tx-bill-link"
-                      value={txSubscriptionId}
+                      id="tx-type"
+                      value={txType}
                       onChange={(e) => {
-                        const nextId = e.target.value;
-                        setTxSubscriptionId(nextId);
-                        const chosen = scopedBills.find((b) => b.id === nextId);
-                        if (chosen && !editingTx) {
-                          setTxScope(chosen.scope);
-                          if (chosen.category) setTxCategory(chosen.category);
-                        }
+                        const nextType = e.target.value as TransactionType;
+                        setTxType(nextType);
+                        if (nextType === "income") setTxSubscriptionId("");
                       }}
-                      className="min-h-[34px] min-w-[200px] flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--ink-primary)] sm:max-w-sm"
+                      className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
                     >
-                      <option value="">Nenhuma (gasto avulso)</option>
-                      {[...scopedBills]
-                        .filter((b) => b.active)
-                        .sort((a, b) =>
-                          (a.kind === "budget" ? 0 : 1) -
-                          (b.kind === "budget" ? 0 : 1)
-                        )
-                        .map((b) => {
-                          const spent = stats.linkedSpentByBillId.get(b.id) ?? 0;
-                          const tag =
-                            b.kind === "budget" ? "Estimativa" : "Conta fixa";
-                          return (
-                            <option key={b.id} value={b.id}>
-                              {tag}: {b.name} ({formatBRL(spent)} /{" "}
-                              {formatBRL(b.amount)})
-                            </option>
-                          );
-                        })}
+                      <option value="expense">Despesa</option>
+                      <option value="income">Receita</option>
                     </select>
                   </div>
-                )}
 
-              <p className="text-[11px] leading-snug text-[var(--ink-muted)]">
-                Ex.: Categoria &ldquo;Transporte&rdquo;, descrição
-                &ldquo;Gasolina&rdquo; vinculada à estimativa &ldquo;Moto&rdquo;.
-              </p>
-            </form>
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <label
+                      htmlFor="tx-scope"
+                      className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                    >
+                      Escopo
+                    </label>
+                    <select
+                      id="tx-scope"
+                      value={txScope}
+                      onChange={(e) => setTxScope(e.target.value as FinanceScope)}
+                      className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
+                    >
+                      <option value="personal">Pessoal</option>
+                      <option value="business">Negócio</option>
+                    </select>
+                  </div>
+
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <label
+                      htmlFor="tx-amount"
+                      className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                    >
+                      Valor (R$)
+                    </label>
+                    <input
+                      id="tx-amount"
+                      type="number"
+                      step="0.01"
+                      required
+                      placeholder="0,00"
+                      value={txAmount}
+                      onChange={(e) => setTxAmount(e.target.value)}
+                      className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+                    />
+                  </div>
+
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <label
+                      htmlFor="tx-category"
+                      className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                    >
+                      Categoria
+                    </label>
+                    <input
+                      id="tx-category"
+                      type="text"
+                      list="tx-category-suggestions"
+                      placeholder="Ex.: Alimentação"
+                      value={txCategory}
+                      onChange={(e) => setTxCategory(e.target.value)}
+                      className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+                    />
+                  </div>
+
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <label
+                      htmlFor="tx-desc"
+                      className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                    >
+                      Descrição
+                    </label>
+                    <input
+                      id="tx-desc"
+                      type="text"
+                      required
+                      placeholder="Ex.: Almoço"
+                      value={txDesc}
+                      onChange={(e) => setTxDesc(e.target.value)}
+                      className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+                    />
+                  </div>
+
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <label
+                      htmlFor="tx-date"
+                      className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                    >
+                      Data
+                    </label>
+                    <input
+                      id="tx-date"
+                      type="date"
+                      value={txDate}
+                      onChange={(e) => setTxDate(e.target.value)}
+                      className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="flex min-h-[40px] w-full items-center justify-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
+                  >
+                    <Plus aria-hidden={true} className="h-3.5 w-3.5" />
+                    <span>Adicionar</span>
+                  </button>
+                </div>
+
+                {txType === "expense" &&
+                  scopedBills.some((b) => b.active) && (
+                    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2">
+                      <label
+                        htmlFor="tx-bill-link"
+                        className="text-[11px] font-semibold text-[var(--ink-secondary)]"
+                      >
+                        Abater de uma conta / estimativa mensal (opcional):
+                      </label>
+                      <select
+                        id="tx-bill-link"
+                        value={txSubscriptionId}
+                        onChange={(e) => {
+                          const nextId = e.target.value;
+                          setTxSubscriptionId(nextId);
+                          const chosen = scopedBills.find((b) => b.id === nextId);
+                          if (chosen) {
+                            setTxScope(chosen.scope);
+                            if (chosen.category) setTxCategory(chosen.category);
+                          }
+                        }}
+                        className="min-h-[34px] min-w-[200px] flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--ink-primary)] sm:max-w-sm"
+                      >
+                        <option value="">Nenhuma (gasto avulso)</option>
+                        {[...scopedBills]
+                          .filter((b) => b.active)
+                          .sort(
+                            (a, b) =>
+                              (a.kind === "budget" ? 0 : 1) -
+                              (b.kind === "budget" ? 0 : 1)
+                          )
+                          .map((b) => {
+                            const spent = stats.linkedSpentByBillId.get(b.id) ?? 0;
+                            const tag =
+                              b.kind === "budget" ? "Estimativa" : "Conta fixa";
+                            return (
+                              <option key={b.id} value={b.id}>
+                                {tag}: {b.name} ({formatBRL(spent)} /{" "}
+                                {formatBRL(b.amount)})
+                              </option>
+                            );
+                          })}
+                      </select>
+                    </div>
+                  )}
+
+                <p className="text-[11px] leading-snug text-[var(--ink-muted)]">
+                  Ex.: Categoria &ldquo;Transporte&rdquo;, descrição
+                  &ldquo;Gasolina&rdquo; vinculada à estimativa &ldquo;Moto&rdquo;.
+                </p>
+              </form>
+            </CollapsibleCreatePanel>
 
             {/* Busca e filtro */}
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1442,148 +1502,180 @@ export function FinancesView() {
         {/* SUBTAB 3: CONTAS MENSAIS */}
         {subTab === "bills" && (
           <div className="ciro-reveal ciro-reveal-5 space-y-4">
-            <form
-              onSubmit={handleSaveBill}
-              className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-[var(--ink-primary)]">
-                  {editingBill
-                    ? `Editando: ${editingBill.name}`
-                    : "Nova Conta Mensal ou Estimativa"}
-                </span>
-                <div className="flex items-center gap-2">
-                  <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => setBillKind("fixed")}
-                      className={`rounded-lg px-2.5 py-1 font-semibold transition ${
-                        billKind === "fixed"
-                          ? "bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-xs"
-                          : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                      }`}
-                    >
-                      Conta Fixa
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setBillKind("budget")}
-                      className={`rounded-lg px-2.5 py-1 font-semibold transition ${
-                        billKind === "budget"
-                          ? "bg-[var(--honey-bg)] text-[var(--honey-ink)] shadow-xs"
-                          : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                      }`}
-                    >
-                      Estimativa Mensal
-                    </button>
-                  </div>
-                  {editingBill && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingBill(null);
-                        setBillName("");
-                        setBillAmount("");
-                      }}
-                      className="inline-flex items-center gap-1 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                    >
-                      <X aria-hidden={true} className="h-3.5 w-3.5" />
-                      Cancelar
-                    </button>
-                  )}
+            <CollapsibleCreatePanel
+              open={createBillOpen}
+              onOpen={() => setCreateBillOpen(true)}
+              onClose={() => setCreateBillOpen(false)}
+              buttonLabel="Nova conta / estimativa"
+              title="Nova Conta Mensal ou Estimativa"
+              headerRight={
+                <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setBillKind("fixed")}
+                    className={`rounded-lg px-2.5 py-1 font-semibold transition ${
+                      billKind === "fixed"
+                        ? "bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-xs"
+                        : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    Conta Fixa
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBillKind("budget")}
+                    className={`rounded-lg px-2.5 py-1 font-semibold transition ${
+                      billKind === "budget"
+                        ? "bg-[var(--honey-bg)] text-[var(--honey-ink)] shadow-xs"
+                        : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    Estimativa Mensal
+                  </button>
                 </div>
-              </div>
+              }
+            >
+              <form onSubmit={handleCreateBill} className="space-y-3">
+                <div
+                  className={`grid items-end gap-2.5 sm:grid-cols-3 ${
+                    billKind === "budget" ? "lg:grid-cols-6" : "lg:grid-cols-7"
+                  }`}
+                >
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <label
+                      htmlFor="bill-name"
+                      className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                    >
+                      {billKind === "budget" ? "Nome da estimativa" : "Nome da conta"}
+                    </label>
+                    <input
+                      id="bill-name"
+                      type="text"
+                      required
+                      placeholder={
+                        billKind === "budget" ? "Ex.: Moto" : "Ex.: Aluguel"
+                      }
+                      value={billName}
+                      onChange={(e) => setBillName(e.target.value)}
+                      className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+                    />
+                  </div>
 
-              <div
-                className={`grid gap-2.5 sm:grid-cols-3 ${
-                  billKind === "budget" ? "lg:grid-cols-6" : "lg:grid-cols-7"
-                }`}
-              >
-                <input
-                  type="text"
-                  required
-                  aria-label={
-                    billKind === "budget"
-                      ? "Nome da estimativa mensal"
-                      : "Nome da conta fixa"
-                  }
-                  placeholder={
-                    billKind === "budget" ? "Ex.: Moto" : "Ex.: Aluguel"
-                  }
-                  value={billName}
-                  onChange={(e) => setBillName(e.target.value)}
-                  className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
-                />
-                <input
-                  type="number"
-                  step="0.01"
-                  required
-                  placeholder={
-                    billKind === "budget" ? "Estimativa (R$)" : "Valor (R$)"
-                  }
-                  value={billAmount}
-                  onChange={(e) => setBillAmount(e.target.value)}
-                  className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
-                />
-                {billKind === "fixed" && (
-                  <input
-                    type="number"
-                    min={1}
-                    max={31}
-                    required
-                    placeholder="Dia (1 a 31)"
-                    title="Dia específico do mês em que a conta vence"
-                    value={billDay}
-                    onChange={(e) => setBillDay(e.target.value)}
-                    className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
-                  />
-                )}
-                <input
-                  type="text"
-                  aria-label="Categoria da conta"
-                  placeholder={
-                    billKind === "budget" ? "Ex.: Transporte" : "Ex.: Moradia"
-                  }
-                  value={billCategory}
-                  onChange={(e) => setBillCategory(e.target.value)}
-                  className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
-                />
-                <select
-                  value={billCycle}
-                  onChange={(e) =>
-                    setBillCycle(e.target.value as "monthly" | "yearly")
-                  }
-                  className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
-                >
-                  <option value="monthly">Mensal</option>
-                  <option value="yearly">Anual</option>
-                </select>
-                <select
-                  value={billScope}
-                  onChange={(e) => setBillScope(e.target.value as FinanceScope)}
-                  className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
-                >
-                  <option value="personal">Pessoal</option>
-                  <option value="business">Negócio</option>
-                </select>
-                <button
-                  type="submit"
-                  className="flex min-h-[40px] items-center justify-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
-                >
-                  {editingBill ? (
-                    <Check aria-hidden={true} className="h-3.5 w-3.5" />
-                  ) : (
-                    <Plus aria-hidden={true} className="h-3.5 w-3.5" />
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <label
+                      htmlFor="bill-amount"
+                      className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                    >
+                      {billKind === "budget" ? "Estimativa (R$)" : "Valor (R$)"}
+                    </label>
+                    <input
+                      id="bill-amount"
+                      type="number"
+                      step="0.01"
+                      required
+                      placeholder="0,00"
+                      value={billAmount}
+                      onChange={(e) => setBillAmount(e.target.value)}
+                      className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+                    />
+                  </div>
+
+                  {billKind === "fixed" && (
+                    <div className="flex min-w-0 flex-col gap-1">
+                      <label
+                        htmlFor="bill-day"
+                        className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                      >
+                        Dia vencimento
+                      </label>
+                      <input
+                        id="bill-day"
+                        type="number"
+                        min={1}
+                        max={31}
+                        required
+                        placeholder="1 a 31"
+                        title="Dia específico do mês em que a conta vence"
+                        value={billDay}
+                        onChange={(e) => setBillDay(e.target.value)}
+                        className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
+                      />
+                    </div>
                   )}
-                  <span>{editingBill ? "Salvar" : "Adicionar"}</span>
-                </button>
-              </div>
-              <p className="text-[11px] leading-snug text-[var(--ink-muted)]">
-                {billKind === "budget"
-                  ? "Estimativa Mensal: ideal para gastos picados (ex.: Moto R$ 80/mês, Mercado R$ 600/mês). Cada lançamento vinculado abate daqui sem somar em dobro na projeção."
-                  : "Conta Fixa: valor único com dia de vencimento (ex.: Aluguel, luz, internet ou academia)."}
-              </p>
-            </form>
+
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <label
+                      htmlFor="bill-category"
+                      className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                    >
+                      Categoria
+                    </label>
+                    <input
+                      id="bill-category"
+                      type="text"
+                      list="tx-category-suggestions"
+                      placeholder={
+                        billKind === "budget" ? "Ex.: Transporte" : "Ex.: Moradia"
+                      }
+                      value={billCategory}
+                      onChange={(e) => setBillCategory(e.target.value)}
+                      className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+                    />
+                  </div>
+
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <label
+                      htmlFor="bill-cycle"
+                      className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                    >
+                      Ciclo
+                    </label>
+                    <select
+                      id="bill-cycle"
+                      value={billCycle}
+                      onChange={(e) =>
+                        setBillCycle(e.target.value as "monthly" | "yearly")
+                      }
+                      className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
+                    >
+                      <option value="monthly">Mensal</option>
+                      <option value="yearly">Anual</option>
+                    </select>
+                  </div>
+
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <label
+                      htmlFor="bill-scope"
+                      className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                    >
+                      Escopo
+                    </label>
+                    <select
+                      id="bill-scope"
+                      value={billScope}
+                      onChange={(e) => setBillScope(e.target.value as FinanceScope)}
+                      className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
+                    >
+                      <option value="personal">Pessoal</option>
+                      <option value="business">Negócio</option>
+                    </select>
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="flex min-h-[40px] w-full items-center justify-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
+                  >
+                    <Plus aria-hidden={true} className="h-3.5 w-3.5" />
+                    <span>Adicionar</span>
+                  </button>
+                </div>
+                <p className="text-[11px] leading-snug text-[var(--ink-muted)]">
+                  {billKind === "budget"
+                    ? "Estimativa Mensal: ideal para gastos picados (ex.: Moto R$ 80/mês, Mercado R$ 600/mês). Cada lançamento vinculado abate daqui sem somar em dobro na projeção."
+                    : "Conta Fixa: valor único com dia de vencimento (ex.: Aluguel, luz, internet ou academia)."}
+                </p>
+              </form>
+            </CollapsibleCreatePanel>
 
             <div className="space-y-2.5">
               {scopedBills.map((s) => {
@@ -1775,86 +1867,116 @@ export function FinancesView() {
         {/* SUBTAB 5: METAS & RESERVA */}
         {subTab === "goals" && (
           <div className="ciro-reveal ciro-reveal-5 space-y-4">
-            <form
-              onSubmit={handleSaveGoal}
-              className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4"
+            <CollapsibleCreatePanel
+              open={createGoalOpen}
+              onOpen={() => setCreateGoalOpen(true)}
+              onClose={() => setCreateGoalOpen(false)}
+              buttonLabel="Nova meta"
+              title="Nova Meta de Economia / Reserva"
             >
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-[var(--ink-primary)]">
-                  {editingGoal
-                    ? `Editando meta: ${editingGoal.name}`
-                    : "Nova Meta de Economia / Reserva"}
-                </span>
-                {editingGoal && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingGoal(null);
-                      setGoalName("");
-                      setGoalTarget("");
-                      setGoalCurrent("");
-                      setGoalDeadline("");
-                    }}
-                    className="inline-flex items-center gap-1 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                  >
-                    <X aria-hidden={true} className="h-3.5 w-3.5" />
-                    Cancelar
-                  </button>
-                )}
-              </div>
+              <form onSubmit={handleCreateGoal} className="space-y-3">
+                <div className="grid items-end gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <label
+                      htmlFor="goal-name"
+                      className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                    >
+                      Nome da meta
+                    </label>
+                    <input
+                      id="goal-name"
+                      type="text"
+                      required
+                      placeholder="Ex.: Reserva"
+                      value={goalName}
+                      onChange={(e) => setGoalName(e.target.value)}
+                      className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+                    />
+                  </div>
 
-              <div className="grid gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
-                <input
-                  type="text"
-                  required
-                  aria-label="Nome da meta"
-                  placeholder="Ex.: Reserva"
-                  value={goalName}
-                  onChange={(e) => setGoalName(e.target.value)}
-                  className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
-                />
-                <input
-                  type="number"
-                  step="0.01"
-                  required
-                  placeholder="Alvo (R$)"
-                  value={goalTarget}
-                  onChange={(e) => setGoalTarget(e.target.value)}
-                  className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
-                />
-                <input
-                  type="number"
-                  step="0.01"
-                  placeholder="Guardado (R$)"
-                  value={goalCurrent}
-                  onChange={(e) => setGoalCurrent(e.target.value)}
-                  className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
-                />
-                <input
-                  type="date"
-                  value={goalDeadline}
-                  onChange={(e) => setGoalDeadline(e.target.value)}
-                  className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
-                />
-                <select
-                  value={goalScope}
-                  onChange={(e) => setGoalScope(e.target.value as FinanceScope)}
-                  className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
-                >
-                  <option value="personal">Pessoal</option>
-                  <option value="business">Negócio</option>
-                </select>
-                <button
-                  type="submit"
-                  className="min-h-[40px] rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
-                >
-                  {editingGoal ? "Salvar Meta" : "Nova Meta"}
-                </button>
-              </div>
-              <p className="text-[11px] leading-snug text-[var(--ink-muted)]">
-                Ex.: Reserva de emergência, viagem de férias ou trocar de notebook.
-              </p>
-            </form>
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <label
+                      htmlFor="goal-target"
+                      className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                    >
+                      Valor alvo (R$)
+                    </label>
+                    <input
+                      id="goal-target"
+                      type="number"
+                      step="0.01"
+                      required
+                      placeholder="0,00"
+                      value={goalTarget}
+                      onChange={(e) => setGoalTarget(e.target.value)}
+                      className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+                    />
+                  </div>
+
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <label
+                      htmlFor="goal-current"
+                      className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                    >
+                      Já guardado (R$)
+                    </label>
+                    <input
+                      id="goal-current"
+                      type="number"
+                      step="0.01"
+                      placeholder="0,00"
+                      value={goalCurrent}
+                      onChange={(e) => setGoalCurrent(e.target.value)}
+                      className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+                    />
+                  </div>
+
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <label
+                      htmlFor="goal-deadline"
+                      className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                    >
+                      Prazo (opcional)
+                    </label>
+                    <input
+                      id="goal-deadline"
+                      type="date"
+                      value={goalDeadline}
+                      onChange={(e) => setGoalDeadline(e.target.value)}
+                      className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
+                    />
+                  </div>
+
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <label
+                      htmlFor="goal-scope"
+                      className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                    >
+                      Escopo
+                    </label>
+                    <select
+                      id="goal-scope"
+                      value={goalScope}
+                      onChange={(e) => setGoalScope(e.target.value as FinanceScope)}
+                      className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
+                    >
+                      <option value="personal">Pessoal</option>
+                      <option value="business">Negócio</option>
+                    </select>
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="min-h-[40px] w-full rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
+                  >
+                    Criar Meta
+                  </button>
+                </div>
+                <p className="text-[11px] leading-snug text-[var(--ink-muted)]">
+                  Ex.: Reserva de emergência, viagem de férias ou trocar de notebook.
+                </p>
+              </form>
+            </CollapsibleCreatePanel>
 
             <div className="grid gap-4 lg:grid-cols-2">
               {scopedGoals.length === 0 ? (
@@ -2110,6 +2232,504 @@ export function FinancesView() {
           </div>
         )}
       </div>
+
+      {/* Sugestões compartilhadas de categoria para criação e edição */}
+      <datalist id="tx-category-suggestions">
+        <option value="Alimentação" />
+        <option value="Mercado" />
+        <option value="Transporte" />
+        <option value="Moradia" />
+        <option value="Saúde" />
+        <option value="Lazer" />
+        <option value="Software" />
+        <option value="Serviços" />
+        <option value="Salário" />
+        <option value="Outros" />
+      </datalist>
+
+      {/* Modal de Edição: Renda Fixa Mensal */}
+      <EditorModal
+        open={editingIncome}
+        title="Renda Fixa Mensal"
+        subtitle="Configure seu salário ou pró-labore mensal pessoal e do negócio."
+        onClose={() => setEditingIncome(false)}
+        onSubmit={handleSaveIncome}
+        saving={savingIncome}
+        error={incomeError}
+        submitLabel="Salvar renda fixa"
+      >
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-income-personal"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Renda Pessoal / mês (R$)
+            </label>
+            <input
+              id="edit-income-personal"
+              type="number"
+              step="0.01"
+              placeholder="0,00"
+              value={incomePersonalDraft}
+              onChange={(e) => setIncomePersonalDraft(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+            />
+          </div>
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-income-business"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Renda Negócio / mês (R$)
+            </label>
+            <input
+              id="edit-income-business"
+              type="number"
+              step="0.01"
+              placeholder="0,00"
+              value={incomeBusinessDraft}
+              onChange={(e) => setIncomeBusinessDraft(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+            />
+          </div>
+        </div>
+      </EditorModal>
+
+      {/* Modal de Edição: Lançamento */}
+      <EditorModal
+        open={Boolean(editingTx)}
+        title="Editar Lançamento"
+        subtitle={editingTx ? `Ajuste os dados de "${editingTx.description}".` : undefined}
+        onClose={() => setEditingTx(null)}
+        onSubmit={handleUpdateTx}
+        onDelete={
+          editingTx
+            ? async () => {
+                const target = editingTx;
+                setEditingTx(null);
+                await deleteWithUndo({ type: "transaction", item: target });
+              }
+            : undefined
+        }
+        saving={savingEditTx}
+      >
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-tx-type"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Tipo
+            </label>
+            <select
+              id="edit-tx-type"
+              value={editTxType}
+              onChange={(e) => {
+                const nextType = e.target.value as TransactionType;
+                setEditTxType(nextType);
+                if (nextType === "income") setEditTxSubscriptionId("");
+              }}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)]"
+            >
+              <option value="expense">Despesa</option>
+              <option value="income">Receita</option>
+            </select>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-tx-scope"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Escopo
+            </label>
+            <select
+              id="edit-tx-scope"
+              value={editTxScope}
+              onChange={(e) => setEditTxScope(e.target.value as FinanceScope)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)]"
+            >
+              <option value="personal">Pessoal</option>
+              <option value="business">Negócio</option>
+            </select>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-tx-amount"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Valor (R$)
+            </label>
+            <input
+              id="edit-tx-amount"
+              type="number"
+              step="0.01"
+              required
+              placeholder="0,00"
+              value={editTxAmount}
+              onChange={(e) => setEditTxAmount(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+            />
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-tx-date"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Data
+            </label>
+            <input
+              id="edit-tx-date"
+              type="date"
+              value={editTxDate}
+              onChange={(e) => setEditTxDate(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)]"
+            />
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-tx-category"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Categoria
+            </label>
+            <input
+              id="edit-tx-category"
+              type="text"
+              list="tx-category-suggestions"
+              placeholder="Ex.: Alimentação"
+              value={editTxCategory}
+              onChange={(e) => setEditTxCategory(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+            />
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-tx-desc"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Descrição
+            </label>
+            <input
+              id="edit-tx-desc"
+              type="text"
+              required
+              placeholder="Ex.: Almoço"
+              value={editTxDesc}
+              onChange={(e) => setEditTxDesc(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+            />
+          </div>
+        </div>
+
+        {editTxType === "expense" && (data?.subscriptions ?? []).some((b) => b.active) && (
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-tx-bill-link"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Abater de uma conta / estimativa mensal (opcional)
+            </label>
+            <select
+              id="edit-tx-bill-link"
+              value={editTxSubscriptionId}
+              onChange={(e) => setEditTxSubscriptionId(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)]"
+            >
+              <option value="">Nenhuma (gasto avulso)</option>
+              {[...(data?.subscriptions ?? [])]
+                .filter((b) => b.active)
+                .sort(
+                  (a, b) =>
+                    (a.kind === "budget" ? 0 : 1) - (b.kind === "budget" ? 0 : 1)
+                )
+                .map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.kind === "budget" ? "Estimativa" : "Conta fixa"}: {b.name} (
+                    {formatBRL(b.amount)})
+                  </option>
+                ))}
+            </select>
+          </div>
+        )}
+      </EditorModal>
+
+      {/* Modal de Edição: Conta Fixa / Estimativa Mensal */}
+      <EditorModal
+        open={Boolean(editingBill)}
+        title={editBillKind === "budget" ? "Editar Estimativa Mensal" : "Editar Conta Fixa"}
+        subtitle={editingBill ? `Alterando "${editingBill.name}".` : undefined}
+        onClose={() => setEditingBill(null)}
+        onSubmit={handleUpdateBill}
+        onDelete={
+          editingBill
+            ? async () => {
+                const target = editingBill;
+                setEditingBill(null);
+                await deleteWithUndo({ type: "subscription", item: target });
+              }
+            : undefined
+        }
+        saving={savingEditBill}
+        headerExtra={
+          <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setEditBillKind("fixed")}
+              className={`rounded-lg px-3 py-1.5 font-semibold transition ${
+                editBillKind === "fixed"
+                  ? "bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-xs"
+                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              Conta Fixa
+            </button>
+            <button
+              type="button"
+              onClick={() => setEditBillKind("budget")}
+              className={`rounded-lg px-3 py-1.5 font-semibold transition ${
+                editBillKind === "budget"
+                  ? "bg-[var(--honey-bg)] text-[var(--honey-ink)] shadow-xs"
+                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              Estimativa Mensal
+            </button>
+          </div>
+        }
+      >
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="flex min-w-0 flex-col gap-1 sm:col-span-2">
+            <label
+              htmlFor="edit-bill-name"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              {editBillKind === "budget" ? "Nome da estimativa" : "Nome da conta"}
+            </label>
+            <input
+              id="edit-bill-name"
+              type="text"
+              required
+              placeholder={editBillKind === "budget" ? "Ex.: Moto" : "Ex.: Aluguel"}
+              value={editBillName}
+              onChange={(e) => setEditBillName(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+            />
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-bill-amount"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              {editBillKind === "budget" ? "Estimativa (R$)" : "Valor (R$)"}
+            </label>
+            <input
+              id="edit-bill-amount"
+              type="number"
+              step="0.01"
+              required
+              placeholder="0,00"
+              value={editBillAmount}
+              onChange={(e) => setEditBillAmount(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+            />
+          </div>
+
+          {editBillKind === "fixed" && (
+            <div className="flex min-w-0 flex-col gap-1">
+              <label
+                htmlFor="edit-bill-day"
+                className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+              >
+                Dia vencimento
+              </label>
+              <input
+                id="edit-bill-day"
+                type="number"
+                min={1}
+                max={31}
+                required
+                placeholder="1 a 31"
+                value={editBillDay}
+                onChange={(e) => setEditBillDay(e.target.value)}
+                className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)]"
+              />
+            </div>
+          )}
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-bill-category"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Categoria
+            </label>
+            <input
+              id="edit-bill-category"
+              type="text"
+              list="tx-category-suggestions"
+              placeholder={editBillKind === "budget" ? "Ex.: Transporte" : "Ex.: Moradia"}
+              value={editBillCategory}
+              onChange={(e) => setEditBillCategory(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+            />
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-bill-cycle"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Ciclo
+            </label>
+            <select
+              id="edit-bill-cycle"
+              value={editBillCycle}
+              onChange={(e) =>
+                setEditBillCycle(e.target.value as "monthly" | "yearly")
+              }
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)]"
+            >
+              <option value="monthly">Mensal</option>
+              <option value="yearly">Anual</option>
+            </select>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-bill-scope"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Escopo
+            </label>
+            <select
+              id="edit-bill-scope"
+              value={editBillScope}
+              onChange={(e) => setEditBillScope(e.target.value as FinanceScope)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)]"
+            >
+              <option value="personal">Pessoal</option>
+              <option value="business">Negócio</option>
+            </select>
+          </div>
+        </div>
+      </EditorModal>
+
+      {/* Modal de Edição: Meta de Economia */}
+      <EditorModal
+        open={Boolean(editingGoal)}
+        title="Editar Meta de Economia"
+        subtitle={editingGoal ? `Ajuste valores e prazo de "${editingGoal.name}".` : undefined}
+        onClose={() => setEditingGoal(null)}
+        onSubmit={handleUpdateGoal}
+        onDelete={
+          editingGoal
+            ? async () => {
+                const target = editingGoal;
+                setEditingGoal(null);
+                await deleteWithUndo({ type: "savings_goal", item: target });
+              }
+            : undefined
+        }
+        saving={savingEditGoal}
+      >
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="flex min-w-0 flex-col gap-1 sm:col-span-2">
+            <label
+              htmlFor="edit-goal-name"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Nome da meta
+            </label>
+            <input
+              id="edit-goal-name"
+              type="text"
+              required
+              placeholder="Ex.: Reserva"
+              value={editGoalName}
+              onChange={(e) => setEditGoalName(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+            />
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-goal-target"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Valor alvo (R$)
+            </label>
+            <input
+              id="edit-goal-target"
+              type="number"
+              step="0.01"
+              required
+              placeholder="0,00"
+              value={editGoalTarget}
+              onChange={(e) => setEditGoalTarget(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+            />
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-goal-current"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Já guardado (R$)
+            </label>
+            <input
+              id="edit-goal-current"
+              type="number"
+              step="0.01"
+              placeholder="0,00"
+              value={editGoalCurrent}
+              onChange={(e) => setEditGoalCurrent(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+            />
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-goal-deadline"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Prazo (opcional)
+            </label>
+            <input
+              id="edit-goal-deadline"
+              type="date"
+              value={editGoalDeadline}
+              onChange={(e) => setEditGoalDeadline(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)]"
+            />
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-goal-scope"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Escopo
+            </label>
+            <select
+              id="edit-goal-scope"
+              value={editGoalScope}
+              onChange={(e) => setEditGoalScope(e.target.value as FinanceScope)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)]"
+            >
+              <option value="personal">Pessoal</option>
+              <option value="business">Negócio</option>
+            </select>
+          </div>
+        </div>
+      </EditorModal>
     </div>
   );
 }

@@ -3682,11 +3682,78 @@ export function ResolutionsView() {
                     <Check aria-hidden={true} className="h-3.5 w-3.5" />
                   </button>
 
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2">
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <div className="flex flex-wrap items-end gap-2">
+                      <div className="flex min-w-[180px] flex-1 flex-col gap-0.5">
+                        <label
+                          htmlFor={`route-step-title-${step.key}`}
+                          className="px-0.5 text-[10px] font-medium text-[var(--ink-muted)]"
+                        >
+                          Título do passo
+                        </label>
+                        <input
+                          id={`route-step-title-${step.key}`}
+                          type="text"
+                          value={step.title}
+                          onChange={(e) =>
+                            setRoutePreview((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    steps: prev.steps.map((s) =>
+                                      s.key === step.key
+                                        ? { ...s, title: e.target.value }
+                                        : s
+                                    ),
+                                  }
+                                : null
+                            )
+                          }
+                          placeholder="Título do passo"
+                          className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink-primary)]"
+                        />
+                      </div>
+                      <div className="flex w-28 flex-col gap-0.5">
+                        <label
+                          htmlFor={`route-step-cat-${step.key}`}
+                          className="px-0.5 text-[10px] font-medium text-[var(--ink-muted)]"
+                        >
+                          Categoria
+                        </label>
+                        <input
+                          id={`route-step-cat-${step.key}`}
+                          type="text"
+                          value={step.category}
+                          onChange={(e) =>
+                            setRoutePreview((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    steps: prev.steps.map((s) =>
+                                      s.key === step.key
+                                        ? { ...s, category: e.target.value }
+                                        : s
+                                    ),
+                                  }
+                                : null
+                            )
+                          }
+                          placeholder="Categoria"
+                          className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex flex-col gap-0.5">
+                      <label
+                        htmlFor={`route-step-notes-${step.key}`}
+                        className="px-0.5 text-[10px] font-medium text-[var(--ink-muted)]"
+                      >
+                        Anotação (opcional)
+                      </label>
                       <input
+                        id={`route-step-notes-${step.key}`}
                         type="text"
-                        value={step.title}
+                        value={step.notes}
                         onChange={(e) =>
                           setRoutePreview((prev) =>
                             prev
@@ -3694,57 +3761,17 @@ export function ResolutionsView() {
                                   ...prev,
                                   steps: prev.steps.map((s) =>
                                     s.key === step.key
-                                      ? { ...s, title: e.target.value }
+                                      ? { ...s, notes: e.target.value }
                                       : s
                                   ),
                                 }
                               : null
                           )
                         }
-                        placeholder="Título do passo"
-                        className="min-w-[180px] flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink-primary)]"
-                      />
-                      <input
-                        type="text"
-                        value={step.category}
-                        onChange={(e) =>
-                          setRoutePreview((prev) =>
-                            prev
-                              ? {
-                                  ...prev,
-                                  steps: prev.steps.map((s) =>
-                                    s.key === step.key
-                                      ? { ...s, category: e.target.value }
-                                      : s
-                                  ),
-                                }
-                              : null
-                          )
-                        }
-                        placeholder="Categoria"
-                        className="w-28 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                        placeholder="Anotação curta (opcional)"
+                        className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] text-[var(--ink-secondary)]"
                       />
                     </div>
-                    <input
-                      type="text"
-                      value={step.notes}
-                      onChange={(e) =>
-                        setRoutePreview((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                steps: prev.steps.map((s) =>
-                                  s.key === step.key
-                                    ? { ...s, notes: e.target.value }
-                                    : s
-                                ),
-                              }
-                            : null
-                        )
-                      }
-                      placeholder="Anotação curta (opcional)"
-                      className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] text-[var(--ink-secondary)]"
-                    />
                   </div>
                 </div>
               ))}

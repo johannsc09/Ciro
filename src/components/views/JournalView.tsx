@@ -79,42 +79,81 @@ export function JournalView() {
           className="ciro-reveal ciro-reveal-2 space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4"
         >
           <div className="grid gap-2.5 sm:grid-cols-3">
-            <input
-              type="text"
-              placeholder="Título (ex.: Ideia)"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
-            />
-            <select
-              value={entryType}
-              onChange={(e) => setEntryType(e.target.value as JournalEntryType)}
-              className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
-            >
-              <option value="note">Anotação Rápida</option>
-              <option value="journal">Diário Pessoal</option>
-            </select>
-            <select
-              value={mood}
-              onChange={(e) => setMood(e.target.value)}
-              className="min-h-[40px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
-            >
-              <option value="motivado">Motivado</option>
-              <option value="focado">Focado</option>
-              <option value="grato">Grato</option>
-              <option value="criativo">Criativo</option>
-              <option value="cansado">Cansado</option>
-              <option value="neutro">Neutro</option>
-            </select>
+            <div className="flex min-w-0 flex-col gap-1">
+              <label
+                htmlFor="journal-title"
+                className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+              >
+                Título (opcional)
+              </label>
+              <input
+                id="journal-title"
+                type="text"
+                placeholder="Ex.: Ideia nova"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+              />
+            </div>
+
+            <div className="flex min-w-0 flex-col gap-1">
+              <label
+                htmlFor="journal-type"
+                className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+              >
+                Tipo de registro
+              </label>
+              <select
+                id="journal-type"
+                value={entryType}
+                onChange={(e) => setEntryType(e.target.value as JournalEntryType)}
+                className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
+              >
+                <option value="note">Anotação Rápida</option>
+                <option value="journal">Diário Pessoal</option>
+              </select>
+            </div>
+
+            <div className="flex min-w-0 flex-col gap-1">
+              <label
+                htmlFor="journal-mood"
+                className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+              >
+                Humor
+              </label>
+              <select
+                id="journal-mood"
+                value={mood}
+                onChange={(e) => setMood(e.target.value)}
+                className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
+              >
+                <option value="motivado">Motivado</option>
+                <option value="focado">Focado</option>
+                <option value="grato">Grato</option>
+                <option value="criativo">Criativo</option>
+                <option value="cansado">Cansado</option>
+                <option value="neutro">Neutro</option>
+              </select>
+            </div>
           </div>
-          <textarea
-            rows={3}
-            required
-            placeholder="Ex.: O que funcionou bem hoje, uma ideia nova ou um aprendizado..."
-            value={content}
-            onChange={(e) => setContent(e.target.value)}
-            className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
-          />
+
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="journal-content"
+              className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+            >
+              Anotação ou reflexão
+            </label>
+            <textarea
+              id="journal-content"
+              rows={3}
+              required
+              placeholder="Ex.: O que funcionou bem hoje, uma ideia nova ou um aprendizado..."
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+              className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+            />
+          </div>
           <button
             type="submit"
             className="flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"

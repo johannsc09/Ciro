@@ -269,37 +269,67 @@ export function RemindersView() {
           onSubmit={handleAdd}
           className="ciro-reveal ciro-reveal-2 space-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4"
         >
-          <div className="grid gap-2.5 sm:grid-cols-5">
-            <input
-              type="text"
-              required
-              placeholder="Ex.: Pagar conta de luz"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              className="min-h-[42px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] sm:col-span-2"
-            />
-            <input
-              type="datetime-local"
-              required
-              value={dateTime}
-              onChange={(e) => setDateTime(e.target.value)}
-              className="min-h-[42px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
-            />
-            <select
-              value={recurrence}
-              onChange={(e) =>
-                setRecurrence(e.target.value as ReminderRecurrence)
-              }
-              className="min-h-[42px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
-            >
-              <option value="once">Único</option>
-              <option value="daily">Diário</option>
-              <option value="weekly">Semanal</option>
-              <option value="monthly">Mensal</option>
-            </select>
+          <div className="grid items-end gap-2.5 sm:grid-cols-5">
+            <div className="flex min-w-0 flex-col gap-1 sm:col-span-2">
+              <label
+                htmlFor="reminder-title"
+                className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+              >
+                O que lembrar
+              </label>
+              <input
+                id="reminder-title"
+                type="text"
+                required
+                placeholder="Ex.: Pagar conta de luz"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+              />
+            </div>
+
+            <div className="flex min-w-0 flex-col gap-1">
+              <label
+                htmlFor="reminder-datetime"
+                className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+              >
+                Data e hora
+              </label>
+              <input
+                id="reminder-datetime"
+                type="datetime-local"
+                required
+                value={dateTime}
+                onChange={(e) => setDateTime(e.target.value)}
+                className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
+              />
+            </div>
+
+            <div className="flex min-w-0 flex-col gap-1">
+              <label
+                htmlFor="reminder-recurrence"
+                className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+              >
+                Repetição
+              </label>
+              <select
+                id="reminder-recurrence"
+                value={recurrence}
+                onChange={(e) =>
+                  setRecurrence(e.target.value as ReminderRecurrence)
+                }
+                className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
+              >
+                <option value="once">Único</option>
+                <option value="daily">Diário</option>
+                <option value="weekly">Semanal</option>
+                <option value="monthly">Mensal</option>
+              </select>
+            </div>
+
             <button
               type="submit"
-              className="flex min-h-[42px] items-center justify-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
+              className="flex min-h-[42px] w-full items-center justify-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
             >
               <Plus aria-hidden={true} className="h-3.5 w-3.5" />
               <span>Agendar</span>
