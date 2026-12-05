@@ -98,6 +98,20 @@ export async function POST(req: NextRequest) {
     (n) => n.kind === "sub" && !n.completed
   );
 
+  const rewardSummary = overview.rewards.summary;
+  const pinnedReward = rewardSummary.pinnedRewardId
+    ? overview.rewards.items.find((r) => r.id === rewardSummary.pinnedRewardId)
+    : null;
+  const rewardReady =
+    pinnedReward &&
+    !pinnedReward.archived &&
+    !pinnedReward.linkedResolutionNodeId &&
+    rewardSummary.availablePoints >= pinnedReward.costPoints;
+  const rewardRemainingPts =
+    pinnedReward && !pinnedReward.linkedResolutionNodeId
+      ? Math.max(0, pinnedReward.costPoints - rewardSummary.availablePoints)
+      : null;
+
   let briefingText = "";
 
   if (isGeminiConfigured()) {
@@ -116,6 +130,7 @@ Sinais reais de hoje:
 - Hábitos pendentes hoje: ${pendingHabits.length} de ${overview.habits.length}${topStreakAtRisk && topStreakAtRisk.streak > 0 ? ` (sequência de ${topStreakAtRisk.streak}d em "${topStreakAtRisk.name}")` : ""}
 - Dieta hoje: ${caloriesToday} de ${overview.profile.dailyCalorieGoal} kcal (${todayMeals.length} refeições)
 - Próxima sub-meta no mapa de resoluções: ${nextSubGoal ? `"${nextSubGoal.title}"` : "nenhuma pendente"}
+- Recompensas e Ritmo: ${rewardSummary.availablePoints} pts disponíveis, ritmo de ${rewardSummary.appStreak} dias seguidos${pinnedReward ? (rewardReady ? `, recompensa "${pinnedReward.title}" PRONTA para resgate!` : rewardRemainingPts !== null && rewardRemainingPts <= 60 ? `, faltam apenas ${rewardRemainingPts} pts para "${pinnedReward.title}"` : `, próximo alvo: "${pinnedReward.title}"`) : ""}
 
 REGRAS OBRIGATÓRIAS:
 - Escreva exatamente 2 a 3 frases curtas (máximo 320 caracteres no total).
@@ -166,6 +181,20 @@ REGRAS OBRIGATÓRIAS:
         topStreakAtRisk && topStreakAtRisk.streak > 0
           ? `Faltam ${pendingHabits.length} hábitos hoje, incluindo "${topStreakAtRisk.name}" (${topStreakAtRisk.streak} dias seguidos).`
           : `Faltam ${pendingHabits.length} hábitos para fechar sua rotina de hoje.`
+      );
+    }
+    if (rewardReady && pinnedReward) {
+      pieces.push(
+        `Sua recompensa "${pinnedReward.title}" já está liberada para resgate na aba Recompensas.`
+      );
+    } else if (
+      pinnedReward &&
+      rewardRemainingPts !== null &&
+      rewardRemainingPts > 0 &&
+      rewardRemainingPts <= 50
+    ) {
+      pieces.push(
+        `Faltam apenas ${rewardRemainingPts} pts para liberar "${pinnedReward.title}".`
       );
     }
     if (pieces.length === 0) {

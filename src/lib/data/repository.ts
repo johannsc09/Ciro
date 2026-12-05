@@ -6,6 +6,7 @@ import type {
   CardInvoice,
   ChatMessage,
   CreditCard,
+  EquippedCosmetics,
   FinanceScope,
   Habit,
   HabitLog,
@@ -40,6 +41,30 @@ import {
 } from "@/lib/supabase/config";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { readLocalStore, updateLocalStore } from "./local-store";
+import {
+  createUserReward,
+  deleteUserReward,
+  equipUserCosmetics,
+  getRewardsOverviewFromContext,
+  getRewardsOverviewStandalone,
+  purchaseRareCosmetic,
+  recordModulePresenceBonus,
+  redeemUserReward,
+  syncHabitLogReward,
+  syncResolutionNodeReward,
+  syncTaskReward,
+  updateUserReward,
+} from "./rewards-repository";
+
+export {
+  createUserReward,
+  deleteUserReward,
+  equipUserCosmetics,
+  getRewardsOverviewStandalone,
+  purchaseRareCosmetic,
+  redeemUserReward,
+  updateUserReward,
+};
 
 function todayDateKey(): string {
   return new Date().toLocaleDateString("en-CA", {
@@ -139,6 +164,11 @@ export async function getPromptContext(
         aiTone: (p.ai_tone as AiTone | undefined) ?? "equilibrado",
         dailyBriefingDate: p.daily_briefing_date ?? null,
         dailyBriefingText: p.daily_briefing_text ?? null,
+        equippedCosmetics:
+          p.ciro_equipped_cosmetics &&
+          typeof p.ciro_equipped_cosmetics === "object"
+            ? (p.ciro_equipped_cosmetics as EquippedCosmetics)
+            : {},
       }
     : {
         userId,
@@ -156,6 +186,7 @@ export async function getPromptContext(
         aiTone: "equilibrado",
         dailyBriefingDate: null,
         dailyBriefingText: null,
+        equippedCosmetics: {},
       };
 
   const habits: Habit[] = (habitsRes.data ?? []).map((h) => ({
@@ -188,8 +219,20 @@ export async function getOverview(
 ): Promise<OverviewPayload> {
   if (isLocalMode(userId)) {
     const store = readLocalStore();
+    const rewards = await getRewardsOverviewFromContext(userId, {
+      tasks: store.tasks,
+      habits: store.habits,
+      habitLogs: store.habitLogs,
+      resolutionBoards: store.resolutionBoards ?? [],
+      resolutionNodes: store.resolutionNodes ?? [],
+      equippedCosmetics: store.profile.equippedCosmetics ?? {},
+    });
+    const profileWithCosmetics: UserProfile = {
+      ...store.profile,
+      equippedCosmetics: rewards.equippedCosmetics,
+    };
     return {
-      profile: store.profile,
+      profile: profileWithCosmetics,
       messages: store.messages,
       transactions: [...store.transactions].sort((a, b) =>
         b.occurredAt.localeCompare(a.occurredAt)
@@ -218,6 +261,7 @@ export async function getOverview(
       resolutionBoards: store.resolutionBoards ?? [],
       resolutionNodes: store.resolutionNodes ?? [],
       resolutionEdges: store.resolutionEdges ?? [],
+      rewards,
       appStatus: {
         ...appStatus,
         aiMode: isGeminiConfigured() ? "gemini" : "demo",
@@ -333,6 +377,11 @@ export async function getOverview(
         aiTone: (p.ai_tone as AiTone | undefined) ?? "equilibrado",
         dailyBriefingDate: p.daily_briefing_date ?? null,
         dailyBriefingText: p.daily_briefing_text ?? null,
+        equippedCosmetics:
+          p.ciro_equipped_cosmetics &&
+          typeof p.ciro_equipped_cosmetics === "object"
+            ? (p.ciro_equipped_cosmetics as EquippedCosmetics)
+            : {},
       }
     : {
         userId,
@@ -350,6 +399,7 @@ export async function getOverview(
         aiTone: "equilibrado",
         dailyBriefingDate: null,
         dailyBriefingText: null,
+        equippedCosmetics: {},
       };
 
   const habits: Habit[] = (habitsRes.data ?? []).map((h) => ({
@@ -369,6 +419,59 @@ export async function getOverview(
     completedDate: l.completed_date,
     createdAt: l.created_at,
   }));
+
+  const tasksList: TaskItem[] = (tasksRes.data ?? []).map((t) => ({
+    id: t.id,
+    userId: t.user_id,
+    title: t.title,
+    description: t.description,
+    status: t.status,
+    priority: t.priority,
+    dueDate: t.due_date,
+    createdAt: t.created_at,
+    updatedAt: t.updated_at,
+  }));
+
+  const resolutionBoardsList: ResolutionBoard[] = (
+    resBoardsRes.error ? [] : resBoardsRes.data ?? []
+  ).map((b) => ({
+    id: b.id,
+    userId: b.user_id,
+    title: b.title,
+    description: b.description ?? "",
+    createdAt: b.created_at,
+  }));
+
+  const resolutionNodesList: ResolutionNode[] = (
+    resNodesRes.error ? [] : resNodesRes.data ?? []
+  ).map((n) => ({
+    id: n.id,
+    userId: n.user_id,
+    boardId: n.board_id,
+    title: n.title,
+    notes: n.notes ?? "",
+    kind: n.kind === "sub" ? "sub" : "main",
+    category: n.category ?? "Pessoal",
+    color: n.color ?? "emerald",
+    x: Number(n.x ?? 200),
+    y: Number(n.y ?? 160),
+    width: Number(n.width ?? 260),
+    height: Number(n.height ?? 140),
+    completed: Boolean(n.completed),
+    createdAt: n.created_at,
+    updatedAt: n.updated_at,
+  }));
+
+  const rewards = await getRewardsOverviewFromContext(userId, {
+    tasks: tasksList,
+    habits,
+    habitLogs,
+    resolutionBoards: resolutionBoardsList,
+    resolutionNodes: resolutionNodesList,
+    equippedCosmetics: profile.equippedCosmetics ?? {},
+  });
+
+  profile.equippedCosmetics = rewards.equippedCosmetics;
 
   return {
     profile,
@@ -454,17 +557,7 @@ export async function getOverview(
       })
     ),
     habits: computeHabitStats(habits, habitLogs),
-    tasks: (tasksRes.data ?? []).map((t) => ({
-      id: t.id,
-      userId: t.user_id,
-      title: t.title,
-      description: t.description,
-      status: t.status,
-      priority: t.priority,
-      dueDate: t.due_date,
-      createdAt: t.created_at,
-      updatedAt: t.updated_at,
-    })),
+    tasks: tasksList,
     reminders: (remindersRes.data ?? []).map((r) => ({
       id: r.id,
       userId: r.user_id,
@@ -507,34 +600,8 @@ export async function getOverview(
       metrics: w.metrics,
       createdAt: w.created_at,
     })),
-    resolutionBoards: (resBoardsRes.error ? [] : resBoardsRes.data ?? []).map(
-      (b): ResolutionBoard => ({
-        id: b.id,
-        userId: b.user_id,
-        title: b.title,
-        description: b.description ?? "",
-        createdAt: b.created_at,
-      })
-    ),
-    resolutionNodes: (resNodesRes.error ? [] : resNodesRes.data ?? []).map(
-      (n): ResolutionNode => ({
-        id: n.id,
-        userId: n.user_id,
-        boardId: n.board_id,
-        title: n.title,
-        notes: n.notes ?? "",
-        kind: n.kind === "sub" ? "sub" : "main",
-        category: n.category ?? "Pessoal",
-        color: n.color ?? "emerald",
-        x: Number(n.x ?? 200),
-        y: Number(n.y ?? 160),
-        width: Number(n.width ?? 260),
-        height: Number(n.height ?? 140),
-        completed: Boolean(n.completed),
-        createdAt: n.created_at,
-        updatedAt: n.updated_at,
-      })
-    ),
+    resolutionBoards: resolutionBoardsList,
+    resolutionNodes: resolutionNodesList,
     resolutionEdges: (resEdgesRes.error ? [] : resEdgesRes.data ?? []).map(
       (e): ResolutionEdge => ({
         id: e.id,
@@ -545,6 +612,7 @@ export async function getOverview(
         createdAt: e.created_at,
       })
     ),
+    rewards,
     appStatus: {
       ...appStatus,
       aiMode: isGeminiConfigured() ? "gemini" : "demo",
@@ -565,8 +633,8 @@ export async function addChatMessage(
 ): Promise<ChatMessage> {
   const now = new Date().toISOString();
   if (isLocalMode(userId)) {
-    return updateLocalStore((store) => {
-      const msg: ChatMessage = {
+    const msg = await updateLocalStore((store) => {
+      const createdMsg: ChatMessage = {
         id: crypto.randomUUID(),
         userId,
         role: input.role,
@@ -577,9 +645,13 @@ export async function addChatMessage(
         interactionId: input.interactionId ?? null,
         createdAt: now,
       };
-      store.messages.push(msg);
-      return msg;
+      store.messages.push(createdMsg);
+      return createdMsg;
     });
+    if (input.role === "user") {
+      await recordModulePresenceBonus(userId, "chat");
+    }
+    return msg;
   }
 
   const supabase = await getDb();
@@ -597,6 +669,9 @@ export async function addChatMessage(
     .select("*")
     .single();
   if (error) throw error;
+  if (input.role === "user") {
+    void recordModulePresenceBonus(userId, "chat").catch(() => {});
+  }
   return {
     id: data.id,
     userId: data.user_id,
@@ -668,8 +743,8 @@ export async function createTransaction(
   const occurredAt = input.occurredAt ?? now;
   const subscriptionId = input.subscriptionId ? String(input.subscriptionId) : null;
   if (isLocalMode(userId)) {
-    return updateLocalStore((store) => {
-      const tx: Transaction = {
+    const tx = await updateLocalStore((store) => {
+      const createdTx: Transaction = {
         id: crypto.randomUUID(),
         userId,
         scope: input.scope,
@@ -681,9 +756,11 @@ export async function createTransaction(
         occurredAt,
         createdAt: now,
       };
-      store.transactions.unshift(tx);
-      return tx;
+      store.transactions.unshift(createdTx);
+      return createdTx;
     });
+    await recordModulePresenceBonus(userId, "finances");
+    return tx;
   }
 
   const supabase = await getDb();
@@ -702,6 +779,7 @@ export async function createTransaction(
     .select("*")
     .single();
   if (error) throw error;
+  void recordModulePresenceBonus(userId, "finances").catch(() => {});
   return {
     id: data.id,
     userId: data.user_id,
@@ -1464,8 +1542,8 @@ export async function createTask(
 ): Promise<TaskItem> {
   const now = new Date().toISOString();
   if (isLocalMode(userId)) {
-    return updateLocalStore((store) => {
-      const task: TaskItem = {
+    const task = await updateLocalStore((store) => {
+      const created: TaskItem = {
         id: crypto.randomUUID(),
         userId,
         title: input.title,
@@ -1476,9 +1554,13 @@ export async function createTask(
         createdAt: now,
         updatedAt: now,
       };
-      store.tasks.unshift(task);
-      return task;
+      store.tasks.unshift(created);
+      return created;
     });
+    if (task.status === "done") {
+      await syncTaskReward(userId, task);
+    }
+    return task;
   }
   const supabase = await getDb();
   const { data, error } = await supabase
@@ -1494,7 +1576,7 @@ export async function createTask(
     .select("*")
     .single();
   if (error) throw error;
-  return {
+  const createdTask: TaskItem = {
     id: data.id,
     userId: data.user_id,
     title: data.title,
@@ -1505,6 +1587,10 @@ export async function createTask(
     createdAt: data.created_at,
     updatedAt: data.updated_at,
   };
+  if (createdTask.status === "done") {
+    await syncTaskReward(userId, createdTask);
+  }
+  return createdTask;
 }
 
 export async function updateTask(
@@ -1514,7 +1600,7 @@ export async function updateTask(
 ): Promise<TaskItem | null> {
   const now = new Date().toISOString();
   if (isLocalMode(userId)) {
-    return updateLocalStore((store) => {
+    const updated = await updateLocalStore((store) => {
       const t = store.tasks.find((item) => item.id === id);
       if (!t) return null;
       if (patch.title !== undefined) t.title = patch.title;
@@ -1523,8 +1609,12 @@ export async function updateTask(
       if (patch.priority !== undefined) t.priority = patch.priority;
       if (patch.dueDate !== undefined) t.dueDate = patch.dueDate;
       t.updatedAt = now;
-      return t;
+      return { ...t };
     });
+    if (updated) {
+      await syncTaskReward(userId, updated);
+    }
+    return updated;
   }
   const supabase = await getDb();
   const updatePayload: Record<string, unknown> = { updated_at: now };
@@ -1542,7 +1632,7 @@ export async function updateTask(
     .select("*")
     .single();
   if (error) return null;
-  return {
+  const updatedTask: TaskItem = {
     id: data.id,
     userId: data.user_id,
     title: data.title,
@@ -1553,6 +1643,8 @@ export async function updateTask(
     createdAt: data.created_at,
     updatedAt: data.updated_at,
   };
+  await syncTaskReward(userId, updatedTask);
+  return updatedTask;
 }
 
 export async function findAndUpdateTaskByTitle(
@@ -1561,7 +1653,7 @@ export async function findAndUpdateTaskByTitle(
   status: TaskStatus
 ): Promise<TaskItem | null> {
   if (isLocalMode(userId)) {
-    return updateLocalStore((store) => {
+    const updated = await updateLocalStore((store) => {
       const q = query.toLowerCase();
       const match = store.tasks.find((t) =>
         t.title.toLowerCase().includes(q)
@@ -1569,8 +1661,12 @@ export async function findAndUpdateTaskByTitle(
       if (!match) return null;
       match.status = status;
       match.updatedAt = new Date().toISOString();
-      return match;
+      return { ...match };
     });
+    if (updated) {
+      await syncTaskReward(userId, updated);
+    }
+    return updated;
   }
   const supabase = await getDb();
   const { data: rows } = await supabase
@@ -1606,8 +1702,8 @@ export async function createReminder(
 ): Promise<ReminderItem> {
   const now = new Date().toISOString();
   if (isLocalMode(userId)) {
-    return updateLocalStore((store) => {
-      const reminder: ReminderItem = {
+    const reminder = await updateLocalStore((store) => {
+      const created: ReminderItem = {
         id: crypto.randomUUID(),
         userId,
         title: input.title,
@@ -1616,9 +1712,11 @@ export async function createReminder(
         completed: false,
         createdAt: now,
       };
-      store.reminders.push(reminder);
-      return reminder;
+      store.reminders.push(created);
+      return created;
     });
+    await recordModulePresenceBonus(userId, "reminders");
+    return reminder;
   }
   const supabase = await getDb();
   const { data, error } = await supabase
@@ -1633,6 +1731,7 @@ export async function createReminder(
     .select("*")
     .single();
   if (error) throw error;
+  void recordModulePresenceBonus(userId, "reminders").catch(() => {});
   return {
     id: data.id,
     userId: data.user_id,
@@ -1845,7 +1944,7 @@ export async function toggleHabitForDate(
   desiredCompleted?: boolean
 ): Promise<{ completed: boolean; habit: HabitWithStats | null }> {
   if (isLocalMode(userId)) {
-    return updateLocalStore((store) => {
+    const res = await updateLocalStore((store) => {
       const idx = store.habitLogs.findIndex(
         (l) => l.habitId === habitId && l.completedDate === dateKey
       );
@@ -1873,9 +1972,24 @@ export async function toggleHabitForDate(
         ) ?? null;
       return { completed, habit };
     });
+    await syncHabitLogReward(
+      userId,
+      habitId,
+      res.habit?.name ?? "Hábito",
+      dateKey,
+      res.completed
+    );
+    return res;
   }
 
   const supabase = await getDb();
+  const { data: habitMeta } = await supabase
+    .from("habits")
+    .select("name")
+    .eq("id", habitId)
+    .eq("user_id", userId)
+    .maybeSingle();
+  const habitTitle = habitMeta?.name ?? "Hábito";
 
   // Caminho rápido (1 única ida ao banco quando o cliente já informa o estado desejado)
   if (desiredCompleted === true) {
@@ -1887,6 +2001,7 @@ export async function toggleHabitForDate(
       },
       { onConflict: "habit_id,completed_date" }
     );
+    await syncHabitLogReward(userId, habitId, habitTitle, dateKey, true);
     return { completed: true, habit: null };
   }
 
@@ -1897,6 +2012,7 @@ export async function toggleHabitForDate(
       .eq("user_id", userId)
       .eq("habit_id", habitId)
       .eq("completed_date", dateKey);
+    await syncHabitLogReward(userId, habitId, habitTitle, dateKey, false);
     return { completed: false, habit: null };
   }
 
@@ -1920,6 +2036,7 @@ export async function toggleHabitForDate(
     completed = true;
   }
 
+  await syncHabitLogReward(userId, habitId, habitTitle, dateKey, completed);
   return { completed, habit: null };
 }
 
@@ -1929,7 +2046,7 @@ export async function logHabitByName(
   dateKey = todayDateKey()
 ): Promise<{ habit: HabitWithStats; created: boolean }> {
   if (isLocalMode(userId)) {
-    return updateLocalStore((store) => {
+    const res = await updateLocalStore((store) => {
       const q = habitName.toLowerCase();
       let habit = store.habits.find((h) => h.name.toLowerCase().includes(q));
       let created = false;
@@ -1961,6 +2078,14 @@ export async function logHabitByName(
       const stats = computeHabitStats([habit], store.habitLogs)[0];
       return { habit: stats, created };
     });
+    await syncHabitLogReward(
+      userId,
+      res.habit.id,
+      res.habit.name,
+      dateKey,
+      true
+    );
+    return res;
   }
 
   const supabase = await getDb();
@@ -2000,6 +2125,7 @@ export async function logHabitByName(
       completed_date: dateKey,
     });
   }
+  await syncHabitLogReward(userId, habitRow.id, habitRow.name, dateKey, true);
 
   const { data: logsRows } = await supabase
     .from("habit_logs")
@@ -2059,8 +2185,8 @@ export async function createMeal(
   const now = new Date().toISOString();
   const eatenAt = input.eatenAt ?? now;
   if (isLocalMode(userId)) {
-    return updateLocalStore((store) => {
-      const meal: MealEntry = {
+    const meal = await updateLocalStore((store) => {
+      const created: MealEntry = {
         id: crypto.randomUUID(),
         userId,
         name: input.name,
@@ -2074,9 +2200,11 @@ export async function createMeal(
         eatenAt,
         createdAt: now,
       };
-      store.meals.unshift(meal);
-      return meal;
+      store.meals.unshift(created);
+      return created;
     });
+    await recordModulePresenceBonus(userId, "diet");
+    return meal;
   }
   const supabase = await getDb();
   const { data, error } = await supabase
@@ -2096,6 +2224,7 @@ export async function createMeal(
     .select("*")
     .single();
   if (error) throw error;
+  void recordModulePresenceBonus(userId, "diet").catch(() => {});
   return {
     id: data.id,
     userId: data.user_id,
@@ -2136,8 +2265,8 @@ export async function createJournalEntry(
 ): Promise<JournalEntry> {
   const now = new Date().toISOString();
   if (isLocalMode(userId)) {
-    return updateLocalStore((store) => {
-      const entry: JournalEntry = {
+    const entry = await updateLocalStore((store) => {
+      const created: JournalEntry = {
         id: crypto.randomUUID(),
         userId,
         title: input.title ?? "",
@@ -2147,9 +2276,11 @@ export async function createJournalEntry(
         entryType: input.entryType ?? "note",
         createdAt: now,
       };
-      store.journalEntries.unshift(entry);
-      return entry;
+      store.journalEntries.unshift(created);
+      return created;
     });
+    await recordModulePresenceBonus(userId, "journal");
+    return entry;
   }
   const supabase = await getDb();
   const { data, error } = await supabase
@@ -2165,6 +2296,7 @@ export async function createJournalEntry(
     .select("*")
     .single();
   if (error) throw error;
+  void recordModulePresenceBonus(userId, "journal").catch(() => {});
   return {
     id: data.id,
     userId: data.user_id,
@@ -2545,9 +2677,9 @@ export async function createResolutionNode(
   const defaultH = kind === "main" ? 155 : 118;
 
   if (isLocalMode(userId)) {
-    return updateLocalStore((store) => {
+    const node = await updateLocalStore((store) => {
       if (!store.resolutionNodes) store.resolutionNodes = [];
-      const node: ResolutionNode = {
+      const created: ResolutionNode = {
         id: crypto.randomUUID(),
         userId,
         boardId: input.boardId,
@@ -2564,9 +2696,13 @@ export async function createResolutionNode(
         createdAt: now,
         updatedAt: now,
       };
-      store.resolutionNodes.push(node);
-      return node;
+      store.resolutionNodes.push(created);
+      return created;
     });
+    if (node.completed) {
+      await syncResolutionNodeReward(userId, node);
+    }
+    return node;
   }
   const supabase = await getDb();
   const { data, error } = await supabase
@@ -2588,7 +2724,7 @@ export async function createResolutionNode(
     .select("*")
     .single();
   if (error) throw error;
-  return {
+  const createdNode: ResolutionNode = {
     id: data.id,
     userId: data.user_id,
     boardId: data.board_id,
@@ -2605,6 +2741,10 @@ export async function createResolutionNode(
     createdAt: data.created_at,
     updatedAt: data.updated_at,
   };
+  if (createdNode.completed) {
+    await syncResolutionNodeReward(userId, createdNode);
+  }
+  return createdNode;
 }
 
 export async function updateResolutionNode(
@@ -2625,7 +2765,7 @@ export async function updateResolutionNode(
 ): Promise<ResolutionNode | null> {
   const now = new Date().toISOString();
   if (isLocalMode(userId)) {
-    return updateLocalStore((store) => {
+    const updated = await updateLocalStore((store) => {
       const n = (store.resolutionNodes ?? []).find((x) => x.id === id);
       if (!n) return null;
       if (patch.title !== undefined) n.title = patch.title;
@@ -2639,8 +2779,12 @@ export async function updateResolutionNode(
       if (patch.height !== undefined) n.height = Math.max(96, Math.round(patch.height));
       if (patch.completed !== undefined) n.completed = patch.completed;
       n.updatedAt = now;
-      return n;
+      return { ...n };
     });
+    if (updated && (patch.completed !== undefined || patch.kind !== undefined || patch.title !== undefined)) {
+      await syncResolutionNodeReward(userId, updated);
+    }
+    return updated;
   }
   const supabase = await getDb();
   const payload: Record<string, unknown> = { updated_at: now };
@@ -2663,7 +2807,7 @@ export async function updateResolutionNode(
     .select("*")
     .single();
   if (error || !data) return null;
-  return {
+  const updatedNode: ResolutionNode = {
     id: data.id,
     userId: data.user_id,
     boardId: data.board_id,
@@ -2680,6 +2824,10 @@ export async function updateResolutionNode(
     createdAt: data.created_at,
     updatedAt: data.updated_at,
   };
+  if (patch.completed !== undefined || patch.kind !== undefined || patch.title !== undefined) {
+    await syncResolutionNodeReward(userId, updatedNode);
+  }
+  return updatedNode;
 }
 
 export async function deleteResolutionNode(

@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AudioLines,
+  Award,
   Bell,
   BookOpen,
   Brain,
@@ -117,6 +118,7 @@ function CommandPaletteContent({
       { id: "habits", label: "Hábitos", keywords: "rotina sequencia calendario", icon: Flame },
       { id: "diet", label: "Dieta", keywords: "refeicoes calorias macros nutricao", icon: Utensils },
       { id: "journal", label: "Diário", keywords: "notas anotacoes reflexoes", icon: BookOpen },
+      { id: "rewards", label: "Recompensas e Inventário", keywords: "recompensas pontos ritmo inventario cosmeticos premios ciro", icon: Award },
       { id: "summary", label: "Resumo Semanal", keywords: "relatorio semana domingo", icon: CalendarRange },
     ];
 
@@ -216,6 +218,25 @@ function CommandPaletteContent({
             icon: CheckSquare,
             onSelect: () => {
               setActiveTab("tasks");
+              onClose();
+            },
+          });
+        }
+      }
+
+      for (const reward of data.rewards?.items ?? []) {
+        if (reward.archived) continue;
+        const hay = normalizeText(`${reward.title} ${reward.description}`);
+        if (hay.includes(normQ)) {
+          recordMatches.push({
+            id: `reward-${reward.id}`,
+            group: "Seus registros",
+            title: reward.title,
+            subtitle: `Recompensa pessoal`,
+            badge: reward.costPoints > 0 ? `${reward.costPoints} pts` : "Por meta",
+            icon: Award,
+            onSelect: () => {
+              setActiveTab("rewards");
               onClose();
             },
           });

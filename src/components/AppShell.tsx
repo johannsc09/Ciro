@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   AudioLines,
+  Award,
   Bell,
   BookOpen,
   Brain,
@@ -40,8 +41,11 @@ import { RemindersView } from "./views/RemindersView";
 import { HabitsView } from "./views/HabitsView";
 import { DietView } from "./views/DietView";
 import { JournalView } from "./views/JournalView";
+import { RewardsView } from "./views/RewardsView";
 import { WeeklySummaryView } from "./views/WeeklySummaryView";
 import { VoiceLiveOverlay } from "./voice/VoiceLiveOverlay";
+import { CiroCharacter } from "./ciro/CiroCharacter";
+import { CiroCompanion } from "./ciro/CiroCompanion";
 
 interface NavItemDef {
   id: NavTab;
@@ -61,6 +65,7 @@ const NAV_ITEMS: NavItemDef[] = [
   { id: "habits", label: "Hábitos", icon: Flame, placement: "topbar" },
   { id: "diet", label: "Dieta", icon: Utensils, placement: "topbar" },
   { id: "journal", label: "Diário", icon: BookOpen, placement: "topbar" },
+  { id: "rewards", label: "Recompensas", icon: Award, placement: "topbar" },
   {
     id: "summary",
     label: "Resumo Semanal",
@@ -82,6 +87,8 @@ export function AppShell() {
     setVoiceOpen,
     dueToast,
     dismissDueToast,
+    rewardToast,
+    dismissRewardToast,
     undoToast,
     dismissUndoToast,
     triggerUndoToast,
@@ -178,6 +185,8 @@ export function AppShell() {
         return <DietView />;
       case "journal":
         return <JournalView />;
+      case "rewards":
+        return <RewardsView />;
       case "summary":
         return <WeeklySummaryView />;
     }
@@ -185,6 +194,11 @@ export function AppShell() {
 
   const pendingRemindersCount =
     data?.reminders.filter((r) => !r.completed).length ?? 0;
+  const availablePoints = data?.rewards?.summary.availablePoints ?? 0;
+  const appStreak = data?.rewards?.summary.appStreak ?? 0;
+  const readyRewardsCount = data?.rewards?.summary.readyRewardsCount ?? 0;
+  const equippedCosmetics =
+    data?.rewards?.equippedCosmetics ?? data?.profile.equippedCosmetics ?? {};
 
   const userDisplay =
     data?.profile.displayName?.trim() ||
@@ -427,8 +441,34 @@ export function AppShell() {
             })}
           </nav>
 
-          {/* Busca rápida (Ctrl+K) + Avatar discreto no canto superior direito */}
+          {/* Pílula discreta de Pontos de Ritmo + Busca rápida (Ctrl+K) + Avatar */}
           <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveTab("rewards")}
+              aria-label={`Pontos de Ritmo: ${availablePoints} pontos. Abrir Recompensas`}
+              className="relative flex h-9 items-center gap-1.5 rounded-full border border-[var(--honey-border)] bg-[var(--honey-bg)] px-3 text-xs font-bold tabular-nums text-[var(--honey-ink)] transition hover:brightness-95"
+            >
+              <span
+                aria-hidden="true"
+                className="h-2 w-2 rounded-full bg-[var(--accent)]"
+              />
+              <span>{availablePoints} pts</span>
+              {appStreak > 0 && (
+                <span className="hidden text-[11px] font-semibold opacity-80 xl:inline">
+                  · {appStreak}d
+                </span>
+              )}
+              {readyRewardsCount > 0 && (
+                <span
+                  aria-label={`${readyRewardsCount} recompensas disponíveis`}
+                  className="ml-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--sage-ink)] px-1 text-[10px] font-bold leading-none text-[var(--bg-surface)]"
+                >
+                  {readyRewardsCount}
+                </span>
+              )}
+            </button>
+
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
@@ -566,7 +606,20 @@ export function AppShell() {
             </span>
           </button>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setActiveTab("rewards")}
+              aria-label={`Pontos de Ritmo: ${availablePoints}. Abrir Recompensas`}
+              className="flex min-h-[40px] items-center gap-1 rounded-xl border border-[var(--honey-border)] bg-[var(--honey-bg)] px-2.5 text-[11px] font-bold tabular-nums text-[var(--honey-ink)]"
+            >
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
+              />
+              <span>{availablePoints}</span>
+            </button>
+
             <button
               type="button"
               onClick={toggleTheme}
@@ -786,6 +839,58 @@ export function AppShell() {
         </div>
       )}
 
+      {/* Editorial Reward Toast */}
+      {rewardToast && (
+        <div
+          key={rewardToast.id}
+          role="status"
+          aria-live="polite"
+          className="animate-msg-in fixed right-4 top-16 z-50 flex max-w-xs items-center gap-2.5 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 shadow-[var(--shadow-popover)]"
+        >
+          <CiroCharacter
+            variant="bust"
+            size={34}
+            cosmetics={equippedCosmetics}
+            expression="happy"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="text-[11px] font-bold tabular-nums text-[var(--accent)]">
+              {rewardToast.pointsDelta > 0
+                ? `+${rewardToast.pointsDelta} pts`
+                : rewardToast.kind === "cosmetic"
+                  ? "Item do Ciro"
+                  : "Conquista Ciro"}
+            </div>
+            <div className="truncate text-xs font-semibold text-[var(--ink-primary)]">
+              {rewardToast.title}
+            </div>
+            {rewardToast.subtitle && (
+              <div className="truncate text-[11px] text-[var(--ink-muted)]">
+                {rewardToast.subtitle}
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              dismissRewardToast();
+              setActiveTab("rewards");
+            }}
+            className="shrink-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] font-semibold text-[var(--ink-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+          >
+            Ver
+          </button>
+          <button
+            type="button"
+            onClick={dismissRewardToast}
+            aria-label="Fechar aviso de pontos"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]"
+          >
+            <X aria-hidden={true} className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Undo Deletion Toast (10s) */}
       {undoToast && (
         <div
@@ -836,6 +941,7 @@ export function AppShell() {
         onOpenMemory={() => setMemoryOpen(true)}
       />
       <VoiceLiveOverlay />
+      <CiroCompanion />
     </div>
   );
 }

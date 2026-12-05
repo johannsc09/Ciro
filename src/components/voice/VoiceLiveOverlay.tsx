@@ -16,7 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { useTony } from "@/context/TonyContext";
-import { CiroMark } from "@/components/CiroMark";
+import { CiroCharacter } from "@/components/ciro/CiroCharacter";
 import {
   arrayBufferToBase64,
   downsampleFloat32ToInt16,
@@ -27,7 +27,7 @@ import type { ToolActionCard } from "@/types/domain";
 type ConnectionState = "connecting" | "live" | "missing_key" | "error";
 
 export function VoiceLiveOverlay() {
-  const { voiceOpen, setVoiceOpen, refresh, setActiveTab } = useTony();
+  const { data, voiceOpen, setVoiceOpen, refresh, setActiveTab } = useTony();
   const [status, setStatus] = useState<ConnectionState>("connecting");
   const [errorMsg, setErrorMsg] = useState("");
   const [muted, setMuted] = useState(false);
@@ -363,7 +363,15 @@ export function VoiceLiveOverlay() {
                 className="relative flex h-40 w-40 items-center justify-center rounded-full border-2 border-[var(--accent)] bg-[var(--bg-surface)] shadow-[var(--shadow-elevated)] transition-transform duration-100"
                 style={{ transform: `scale(${ringScale})` }}
               >
-                <CiroMark size={92} decorative={true} />
+                <CiroCharacter
+                  variant="bust"
+                  size={104}
+                  cosmetics={
+                    data?.rewards?.equippedCosmetics ??
+                    data?.profile.equippedCosmetics ??
+                    {}
+                  }
+                />
               </div>
             </div>
 

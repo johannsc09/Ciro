@@ -8,6 +8,7 @@ export type NavTab =
   | "habits"
   | "diet"
   | "journal"
+  | "rewards"
   | "summary";
 
 export type FinanceScope = "personal" | "business";
@@ -37,6 +38,7 @@ export interface UserProfile {
   aiTone?: AiTone;
   dailyBriefingDate?: string | null;
   dailyBriefingText?: string | null;
+  equippedCosmetics?: EquippedCosmetics;
 }
 
 export interface ToolActionCard {
@@ -57,6 +59,7 @@ export interface ToolActionCard {
     | "habit_log"
     | "meal"
     | "journal"
+    | "reward"
     | "overview";
   entityId?: string;
 }
@@ -279,6 +282,138 @@ export interface ResolutionEdge {
   createdAt: string;
 }
 
+export type RewardCategory = "pausa" | "mimo" | "experiencia" | "compra" | "geral";
+
+export type RewardSourceType =
+  | "task"
+  | "habit"
+  | "resolution_main"
+  | "resolution_sub"
+  | "module_use"
+  | "milestone";
+
+export type CosmeticSlot = "head" | "eyewear" | "accessory" | "aura";
+
+export type CosmeticId =
+  | "beret"
+  | "headphones"
+  | "explorer_hat"
+  | "laurel"
+  | "beanie"
+  | "gold_rim"
+  | "retro_shades"
+  | "scholar_chain"
+  | "coffee_mug"
+  | "terracotta_scarf"
+  | "bow_tie"
+  | "cape"
+  | "hand_stars"
+  | "botanical_leaves"
+  | "focus_halo";
+
+export interface EquippedCosmetics {
+  head?: CosmeticId | null;
+  eyewear?: CosmeticId | null;
+  accessory?: CosmeticId | null;
+  aura?: CosmeticId | null;
+}
+
+export interface UserReward {
+  id: string;
+  userId: string;
+  title: string;
+  description: string;
+  costPoints: number;
+  repeatable: boolean;
+  pinned: boolean;
+  linkedResolutionNodeId?: string | null;
+  category: RewardCategory;
+  archived: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RewardEvent {
+  id: string;
+  userId: string;
+  sourceKey: string;
+  sourceType: RewardSourceType;
+  sourceId?: string | null;
+  title: string;
+  points: number;
+  occurredDate: string; // YYYY-MM-DD (America/Sao_Paulo)
+  createdAt: string;
+}
+
+export interface RewardRedemption {
+  id: string;
+  userId: string;
+  rewardId?: string | null;
+  rewardTitle: string;
+  pointsSpent: number;
+  linkedResolutionTitle?: string | null;
+  redeemedAt: string;
+}
+
+export interface UserCosmetic {
+  id: string;
+  userId: string;
+  cosmeticId: CosmeticId;
+  unlockedVia: "milestone" | "points";
+  pointsSpent: number;
+  unlockedAt: string;
+}
+
+export interface RewardMilestoneStatus {
+  id: string;
+  title: string;
+  description: string;
+  bonusPoints: number;
+  unlocked: boolean;
+  current: number;
+  target: number;
+}
+
+export interface CosmeticStatus {
+  id: CosmeticId;
+  slot: CosmeticSlot;
+  name: string;
+  description: string;
+  unlockType: "milestone" | "points";
+  requirementLabel: string;
+  costPoints?: number;
+  visibleInBust: boolean;
+  unlocked: boolean;
+  unlockedVia?: "milestone" | "points" | null;
+  equipped: boolean;
+  current: number;
+  target: number;
+}
+
+export interface RewardsSummary {
+  availablePoints: number;
+  lifetimePoints: number;
+  spentPoints: number;
+  appStreak: number;
+  activeModulesToday: string[];
+  readyRewardsCount: number;
+  pinnedRewardId?: string | null;
+  unlockedCosmeticsCount: number;
+  totalCosmeticsCount: number;
+  redemptionsCount: number;
+}
+
+export interface RewardsOverviewPayload {
+  items: UserReward[];
+  events: RewardEvent[];
+  redemptions: RewardRedemption[];
+  unlockedCosmetics: UserCosmetic[];
+  cosmeticsCatalog: CosmeticStatus[];
+  milestones: RewardMilestoneStatus[];
+  equippedCosmetics: EquippedCosmetics;
+  summary: RewardsSummary;
+}
+
 export interface AppStatus {
   storageMode: "supabase" | "local";
   aiMode: "gemini" | "demo";
@@ -304,5 +439,6 @@ export interface OverviewPayload {
   resolutionBoards: ResolutionBoard[];
   resolutionNodes: ResolutionNode[];
   resolutionEdges: ResolutionEdge[];
+  rewards: RewardsOverviewPayload;
   appStatus: AppStatus;
 }

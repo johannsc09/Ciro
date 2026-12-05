@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowUpRight,
+  Award,
   Bell,
   BookOpen,
   CalendarRange,
@@ -29,7 +30,7 @@ import {
 import { useTony } from "@/context/TonyContext";
 import { CleanMessageText } from "@/components/chat/CleanMessageText";
 import { AiThinkingBar } from "@/components/chat/AiThinkingBar";
-import { CiroMark } from "@/components/CiroMark";
+import { CiroCharacter } from "@/components/ciro/CiroCharacter";
 import type { NavTab, ToolActionCard } from "@/types/domain";
 
 const STARTER_PROMPTS = [
@@ -54,6 +55,8 @@ function getModuleIcon(mod: Exclude<NavTab, "chat" | "now">) {
       return Utensils;
     case "journal":
       return BookOpen;
+    case "rewards":
+      return Award;
     case "summary":
       return CalendarRange;
   }
@@ -282,7 +285,15 @@ export function ChatView() {
       {/* Cabeçalho compacto e limpo da Conversa */}
       <header className="ciro-reveal ciro-reveal-1 relative z-20 flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-4 py-2.5 sm:px-8">
         <div className="flex min-w-0 items-center gap-2.5">
-          <CiroMark size={28} decorative={true} />
+          <CiroCharacter
+            variant="bust"
+            size={32}
+            cosmetics={
+              data?.rewards?.equippedCosmetics ??
+              data?.profile.equippedCosmetics ??
+              {}
+            }
+          />
           <h1 className="truncate font-editorial text-lg font-medium text-[var(--ink-primary)] sm:text-xl">
             Ciro
           </h1>

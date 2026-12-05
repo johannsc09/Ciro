@@ -16,6 +16,7 @@ import {
   createSubscription,
   createTask,
   createTransaction,
+  createUserReward,
   deleteCreditCard,
   deleteHabit,
   deleteJournalEntry,
@@ -26,9 +27,11 @@ import {
   deleteSubscription,
   deleteTask,
   deleteTransaction,
+  equipUserCosmetics,
   findAndUpdateTaskByTitle,
   getOverview,
   logHabitByName,
+  redeemUserReward,
   setBillPayment,
   updateCreditCard,
   updateJournalEntry,
@@ -48,6 +51,7 @@ import {
   findNearestFreeSpot,
   normalizeNodeRect,
 } from "@/lib/resolutions/layout";
+import { COSMETICS_CATALOG } from "@/lib/rewards/cosmetics";
 
 interface ToolSpec {
   name: string;
@@ -441,15 +445,70 @@ const TOOL_SPECS: ToolSpec[] = [
     },
   },
   {
+    name: "create_reward",
+    description:
+      "Cria uma recompensa pessoal na aba Recompensas para o usuário resgatar com Pontos de Ritmo ou ao concluir uma Resolução específica.",
+    parameters: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "Nome da recompensa (ex: Jantar especial, Café artesanal)." },
+        description: { type: "string", description: "Descrição opcional." },
+        cost_points: { type: "number", description: "Custo em Pontos de Ritmo (ex: 80, 200, 450). Use 0 se for vinculada apenas a uma resolução." },
+        repeatable: { type: "boolean", description: "true se puder resgatar várias vezes, false se for única." },
+        pinned: { type: "boolean", description: "true para fixar como Próximo Alvo na tela Agora." },
+        category: {
+          type: "string",
+          enum: ["pausa", "mimo", "experiencia", "compra", "geral"],
+        },
+        linked_resolution_query: {
+          type: "string",
+          description: "Opcional: trecho do título de uma meta em Resoluções para vincular a recompensa.",
+        },
+      },
+      required: ["title"],
+    },
+  },
+  {
+    name: "redeem_reward",
+    description:
+      "Resgata uma recompensa pessoal disponível quando o usuário solicitar explicitamente.",
+    parameters: {
+      type: "object",
+      properties: {
+        title_query: { type: "string", description: "Trecho do nome da recompensa a resgatar." },
+      },
+      required: ["title_query"],
+    },
+  },
+  {
+    name: "equip_ciro_cosmetic",
+    description:
+      "Equipa ou remove um cosmético já desbloqueado no personagem do Ciro (ex: Boina Editorial, Fone Studio, Cachecol Terracota, Armação Dourada).",
+    parameters: {
+      type: "object",
+      properties: {
+        cosmetic_query: {
+          type: "string",
+          description: "Nome do cosmético (ou 'classico' para remover todos).",
+        },
+        equip: {
+          type: "boolean",
+          description: "true para equipar (padrão), false para remover o item.",
+        },
+      },
+      required: ["cosmetic_query"],
+    },
+  },
+  {
     name: "get_overview",
     description:
-      "Consulta os dados reais do usuário (finanças, contas fixas, cartões, faturas, tarefas, lembretes, hábitos, dieta ou diário) para responder perguntas ou localizar itens antes de editar/excluir.",
+      "Consulta os dados reais do usuário (finanças, contas fixas, cartões, faturas, tarefas, lembretes, hábitos, dieta, diário, resoluções ou recompensas/pontos/cosméticos) para responder perguntas ou localizar itens antes de editar/excluir.",
     parameters: {
       type: "object",
       properties: {
         module: {
           type: "string",
-          enum: ["all", "finances", "resolutions", "tasks", "reminders", "habits", "diet", "journal"],
+          enum: ["all", "finances", "resolutions", "tasks", "reminders", "habits", "diet", "journal", "rewards"],
         },
       },
       required: ["module"],
@@ -678,8 +737,39 @@ const clearModuleSchema = z.object({
 
 const overviewQuerySchema = z.object({
   module: z
-    .enum(["all", "finances", "resolutions", "tasks", "reminders", "habits", "diet", "journal"])
+    .enum([
+      "all",
+      "finances",
+      "resolutions",
+      "tasks",
+      "reminders",
+      "habits",
+      "diet",
+      "journal",
+      "rewards",
+    ])
     .default("all"),
+});
+
+const createRewardToolSchema = z.object({
+  title: z.string().min(1),
+  description: z.string().default(""),
+  cost_points: z.coerce.number().int().min(0).max(100000).default(200),
+  repeatable: z.boolean().default(true),
+  pinned: z.boolean().default(false),
+  category: z
+    .enum(["pausa", "mimo", "experiencia", "compra", "geral"])
+    .default("mimo"),
+  linked_resolution_query: z.string().optional(),
+});
+
+const redeemRewardToolSchema = z.object({
+  title_query: z.string().min(1),
+});
+
+const equipCosmeticToolSchema = z.object({
+  cosmetic_query: z.string().min(1),
+  equip: z.boolean().default(true),
 });
 
 const createResolutionSchema = z.object({
@@ -1640,6 +1730,177 @@ export async function executeTool(
       };
     }
 
+    case "create_reward": {
+      const parsed = createRewardToolSchema.parse(rawArgs);
+      let linkedResolutionNodeId: string | null = null;
+      let linkedNodeTitle: string | null = null;
+
+      if (parsed.linked_resolution_query?.trim()) {
+        const overview = await getOverview(userId, {
+          storageMode: "local",
+          aiMode: "gemini",
+          authenticated: true,
+        });
+        const q = parsed.linked_resolution_query.trim().toLowerCase();
+        const found = overview.resolutionNodes.find((n) =>
+          n.title.toLowerCase().includes(q)
+        );
+        if (found) {
+          linkedResolutionNodeId = found.id;
+          linkedNodeTitle = found.title;
+        }
+      }
+
+      const created = await createUserReward(userId, {
+        title: parsed.title,
+        description: parsed.description,
+        costPoints: parsed.cost_points,
+        repeatable: parsed.repeatable,
+        pinned: parsed.pinned,
+        category: parsed.category,
+        linkedResolutionNodeId,
+      });
+
+      return {
+        result: { ok: true, reward: created },
+        actionCard: {
+          id: crypto.randomUUID(),
+          toolName: name,
+          module: "rewards",
+          title: `Recompensa: ${created.title}`,
+          subtitle: linkedNodeTitle
+            ? `Vinculada a "${linkedNodeTitle}"`
+            : created.repeatable
+              ? "Recorrente"
+              : "Recompensa única",
+          badge: created.costPoints > 0 ? `${created.costPoints} pts` : "Por meta",
+          entityType: "reward",
+          entityId: created.id,
+        },
+      };
+    }
+
+    case "redeem_reward": {
+      const parsed = redeemRewardToolSchema.parse(rawArgs);
+      const overview = await getOverview(userId, {
+        storageMode: "local",
+        aiMode: "gemini",
+        authenticated: true,
+      });
+      const q = parsed.title_query.trim().toLowerCase();
+      const target = overview.rewards.items.find(
+        (r) => !r.archived && r.title.toLowerCase().includes(q)
+      );
+      if (!target) {
+        return {
+          result: {
+            ok: false,
+            error: `Recompensa "${parsed.title_query}" não encontrada.`,
+          },
+        };
+      }
+      const res = await redeemUserReward(userId, target.id);
+      if (!res.ok) {
+        return { result: { ok: false, error: res.error } };
+      }
+      return {
+        result: {
+          ok: true,
+          redemption: res.redemption,
+          availablePoints: res.rewards?.summary.availablePoints ?? 0,
+        },
+        actionCard: {
+          id: crypto.randomUUID(),
+          toolName: name,
+          module: "rewards",
+          title: `Resgatada: ${target.title}`,
+          subtitle: "Aproveite sua conquista!",
+          badge: target.costPoints > 0 ? `-${target.costPoints} pts` : "Liberada",
+          entityType: "reward",
+          entityId: target.id,
+        },
+      };
+    }
+
+    case "equip_ciro_cosmetic": {
+      const parsed = equipCosmeticToolSchema.parse(rawArgs);
+      const q = parsed.cosmetic_query
+        .trim()
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "");
+
+      if (q.includes("classic") || q.includes("padrao") || q.includes("limpar")) {
+        const res = await equipUserCosmetics(userId, {
+          head: null,
+          eyewear: null,
+          accessory: null,
+          aura: null,
+        });
+        return {
+          result: { ok: true, equippedCosmetics: res.equippedCosmetics },
+          actionCard: {
+            id: crypto.randomUUID(),
+            toolName: name,
+            module: "rewards",
+            title: "Visual do Ciro: Clássico",
+            subtitle: "Cosméticos removidos",
+            badge: "Inventário",
+            entityType: "reward",
+          },
+        };
+      }
+
+      const matched = COSMETICS_CATALOG.find((c) =>
+        c.name
+          .toLowerCase()
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .includes(q)
+      );
+      if (!matched) {
+        return {
+          result: {
+            ok: false,
+            error: `Cosmético "${parsed.cosmetic_query}" não encontrado no catálogo.`,
+          },
+        };
+      }
+
+      const overview = await getOverview(userId, {
+        storageMode: "local",
+        aiMode: "gemini",
+        authenticated: true,
+      });
+      const isUnlocked = overview.rewards.unlockedCosmetics.some(
+        (u) => u.cosmeticId === matched.id
+      );
+      if (!isUnlocked) {
+        return {
+          result: {
+            ok: false,
+            error: `${matched.name} ainda está bloqueado (${matched.requirementLabel}).`,
+          },
+        };
+      }
+
+      const res = await equipUserCosmetics(userId, {
+        [matched.slot]: parsed.equip ? matched.id : null,
+      });
+      return {
+        result: { ok: true, equippedCosmetics: res.equippedCosmetics },
+        actionCard: {
+          id: crypto.randomUUID(),
+          toolName: name,
+          module: "rewards",
+          title: `${parsed.equip ? "Equipado" : "Removido"}: ${matched.name}`,
+          subtitle: "Visual do Ciro atualizado",
+          badge: "Inventário",
+          entityType: "reward",
+        },
+      };
+    }
+
     case "get_overview": {
       const parsed = overviewQuerySchema.parse(rawArgs);
       const overview = await getOverview(userId, {
@@ -1705,6 +1966,16 @@ export async function executeTool(
           boards: overview.resolutionBoards,
           nodes: overview.resolutionNodes,
           edgesCount: overview.resolutionEdges.length,
+        };
+      }
+      if (mod === "all" || mod === "rewards") {
+        summary.rewards = {
+          summary: overview.rewards.summary,
+          activeRewards: overview.rewards.items.filter((i) => !i.archived),
+          unlockedCosmetics: overview.rewards.cosmeticsCatalog
+            .filter((c) => c.unlocked)
+            .map((c) => ({ name: c.name, slot: c.slot, equipped: c.equipped })),
+          recentMilestones: overview.rewards.milestones.filter((m) => m.unlocked),
         };
       }
       return { result: { ok: true, overview: summary } };

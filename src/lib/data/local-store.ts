@@ -14,11 +14,15 @@ import type {
   ResolutionBoard,
   ResolutionEdge,
   ResolutionNode,
+  RewardEvent,
+  RewardRedemption,
   SavingsGoal,
   Subscription,
   TaskItem,
   Transaction,
+  UserCosmetic,
   UserProfile,
+  UserReward,
   WeeklySummary,
 } from "@/types/domain";
 import { LOCAL_DEMO_USER_ID } from "@/lib/supabase/config";
@@ -42,6 +46,10 @@ export interface LocalStoreData {
   resolutionBoards: ResolutionBoard[];
   resolutionNodes: ResolutionNode[];
   resolutionEdges: ResolutionEdge[];
+  userRewards: UserReward[];
+  rewardEvents: RewardEvent[];
+  rewardRedemptions: RewardRedemption[];
+  userCosmetics: UserCosmetic[];
 }
 
 const DATA_DIR = path.join(process.cwd(), "data");
@@ -99,6 +107,7 @@ export function createSeedData(userId = LOCAL_DEMO_USER_ID): LocalStoreData {
       aiTone: "equilibrado",
       dailyBriefingDate: null,
       dailyBriefingText: null,
+      equippedCosmetics: {},
     },
     messages: [
       {
@@ -503,6 +512,25 @@ export function createSeedData(userId = LOCAL_DEMO_USER_ID): LocalStoreData {
         createdAt: isoDaysAgo(1),
       },
     ],
+    userRewards: [
+      {
+        id: crypto.randomUUID(),
+        userId,
+        title: "Café ou doce especial",
+        description: "Uma pausa gostosa depois de manter o ritmo nos hábitos.",
+        costPoints: 80,
+        repeatable: true,
+        pinned: true,
+        linkedResolutionNodeId: null,
+        category: "mimo",
+        archived: false,
+        createdAt: isoDaysAgo(2),
+        updatedAt: isoDaysAgo(2),
+      },
+    ],
+    rewardEvents: [],
+    rewardRedemptions: [],
+    userCosmetics: [],
   };
 }
 
@@ -533,6 +561,10 @@ export function readLocalStore(): LocalStoreData {
       resolutionBoards: parsed.resolutionBoards ?? [],
       resolutionNodes: parsed.resolutionNodes ?? [],
       resolutionEdges: parsed.resolutionEdges ?? [],
+      userRewards: parsed.userRewards ?? [],
+      rewardEvents: parsed.rewardEvents ?? [],
+      rewardRedemptions: parsed.rewardRedemptions ?? [],
+      userCosmetics: parsed.userCosmetics ?? [],
     };
   } catch {
     const seed = createSeedData();

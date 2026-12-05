@@ -6,6 +6,7 @@ import {
   ArrowRight,
   ArrowUpRight,
   AudioLines,
+  Award,
   Bell,
   BookOpen,
   CalendarRange,
@@ -13,6 +14,7 @@ import {
   Check,
   Circle,
   Flame,
+  Gift,
   GitBranch,
   MessageSquare,
   Mic,
@@ -25,7 +27,8 @@ import {
   Utensils,
 } from "lucide-react";
 import { useTony } from "@/context/TonyContext";
-import { CiroMark } from "@/components/CiroMark";
+import { CiroCharacter } from "@/components/ciro/CiroCharacter";
+import { isRewardReadyToRedeem } from "@/lib/rewards/engine";
 import { computeGoalPace, formatDeadlineBR } from "@/lib/finances/goal-pace";
 
 function formatBRL(v: number) {
@@ -54,7 +57,9 @@ export function NowDashboardView() {
     toggleReminderOptimistic,
     setTaskStatusOptimistic,
     toggleBillPaymentOptimistic,
+    redeemRewardOptimistic,
   } = useTony();
+  const [redeemingPinned, setRedeemingPinned] = useState(false);
   const [quickPrompt, setQuickPrompt] = useState("");
   const [chatExpanded, setChatExpanded] = useState(false);
   const [financePreviewTab, setFinancePreviewTab] = useState<
@@ -308,6 +313,38 @@ export function NowDashboardView() {
   }, [data?.resolutionBoards, data?.resolutionNodes]);
 
   const latestJournal = data?.journalEntries?.[0] ?? null;
+  const equippedCosmetics =
+    data?.rewards?.equippedCosmetics ?? data?.profile.equippedCosmetics ?? {};
+  const rewardCardStats = useMemo(() => {
+    const rw = data?.rewards;
+    const summary = rw?.summary;
+    const activeItems = (rw?.items ?? []).filter((i) => !i.archived);
+    const pinned =
+      activeItems.find((i) => i.pinned) ?? activeItems[0] ?? null;
+    const completedNodeIds = new Set(
+      (data?.resolutionNodes ?? []).filter((n) => n.completed).map((n) => n.id)
+    );
+    const available = summary?.availablePoints ?? 0;
+    const pinnedReady = pinned
+      ? isRewardReadyToRedeem(pinned, available, completedNodeIds)
+      : false;
+    const pinnedPct =
+      pinned && pinned.costPoints > 0
+        ? Math.min(100, Math.round((available / pinned.costPoints) * 100))
+        : pinnedReady
+          ? 100
+          : 0;
+    return {
+      available,
+      appStreak: summary?.appStreak ?? 0,
+      activeModulesToday: summary?.activeModulesToday ?? [],
+      unlockedCosmeticsCount: summary?.unlockedCosmeticsCount ?? 0,
+      totalCosmeticsCount: summary?.totalCosmeticsCount ?? 0,
+      pinned,
+      pinnedReady,
+      pinnedPct,
+    };
+  }, [data?.rewards, data?.resolutionNodes]);
 
   // Sugestões inteligentes adaptadas ao contexto real do usuário (preenchem o campo para edição)
   const quickSuggestions = useMemo(() => {
@@ -485,12 +522,13 @@ export function NowDashboardView() {
               className="now-chat-box"
             >
               <div className="now-chat-inner">
-                {/* Coluna da Logo Ciro (cresce e revela o nome) */}
+                {/* Coluna da Logo Ciro (meio-corpo personalizado com acessórios de cima, olhar fixo) */}
                 <div className="now-logo-col">
                   <div className="now-logo-frame">
-                    <CiroMark
+                    <CiroCharacter
+                      variant="bust"
                       size={54}
-                      decorative={true}
+                      cosmetics={equippedCosmetics}
                       className="now-logo-img"
                     />
                   </div>
@@ -684,7 +722,7 @@ export function NowDashboardView() {
                             : "text-[var(--ink-muted)]"
                         }`}
                       >
-                        {recordingAudio ? "Gravando..." : "Mín. 1,5s"}
+                        {recordingAudio ? "Gravando..." : "Mande um audio curto"}
                       </span>
                     </button>
                   </div>
@@ -850,6 +888,120 @@ export function NowDashboardView() {
               />
             </div>
           </button>
+        </section>
+
+        {/* Card editorial Ritmo & Recompensas */}
+        <section
+          aria-label="Ritmo e Recompensas"
+          className="ciro-reveal ciro-reveal-4 w-full min-w-0 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--accent)]">
+                <Award aria-hidden={true} className="h-3.5 w-3.5" />
+                <span>Ritmo &amp; Recompensas</span>
+              </div>
+              <h2 className="mt-0.5 font-editorial text-xl font-medium text-[var(--ink-primary)]">
+                {rewardCardStats.pinned
+                  ? rewardCardStats.pinned.title
+                  : "Defina seu próximo prêmio"}
+              </h2>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--honey-border)] bg-[var(--honey-bg)] px-3 py-1 text-xs font-bold tabular-nums text-[var(--honey-ink)]">
+                <span>{rewardCardStats.available} pts</span>
+                {rewardCardStats.appStreak > 0 && (
+                  <span className="opacity-80">
+                    · {rewardCardStats.appStreak}d ritmo
+                  </span>
+                )}
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveTab("rewards")}
+                className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-xs font-semibold text-[var(--ink-primary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
+              >
+                <Gift aria-hidden={true} className="h-3.5 w-3.5" />
+                <span>Abrir Recompensas</span>
+              </button>
+            </div>
+          </div>
+
+          {rewardCardStats.pinned ? (
+            <div className="mt-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-[var(--ink-secondary)]">
+                  {rewardCardStats.pinnedReady
+                    ? "Recompensa liberada! Pronta para resgate."
+                    : rewardCardStats.pinned.costPoints > rewardCardStats.available
+                      ? `Faltam ${rewardCardStats.pinned.costPoints - rewardCardStats.available} pts para liberar`
+                      : "Conclua a resolução vinculada para liberar"}
+                </span>
+                <span className="font-bold tabular-nums text-[var(--ink-primary)]">
+                  {rewardCardStats.pinned.costPoints > 0
+                    ? `${rewardCardStats.available} / ${rewardCardStats.pinned.costPoints} pts`
+                    : rewardCardStats.pinnedReady
+                      ? "Liberada"
+                      : "Por meta"}
+                </span>
+              </div>
+              <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    rewardCardStats.pinnedReady
+                      ? "bg-[var(--sage-ink)]"
+                      : "bg-[var(--accent)]"
+                  }`}
+                  style={{ width: `${rewardCardStats.pinnedPct}%` }}
+                />
+              </div>
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-[var(--ink-muted)]">
+                  Presença hoje:{" "}
+                  <strong className="text-[var(--ink-primary)]">
+                    {rewardCardStats.activeModulesToday.length}{" "}
+                    {rewardCardStats.activeModulesToday.length === 1
+                      ? "módulo"
+                      : "módulos"}
+                  </strong>{" "}
+                  · Itens do Ciro: {rewardCardStats.unlockedCosmeticsCount}/
+                  {rewardCardStats.totalCosmeticsCount}
+                </span>
+                {rewardCardStats.pinnedReady && (
+                  <button
+                    type="button"
+                    disabled={redeemingPinned}
+                    onClick={async () => {
+                      if (!rewardCardStats.pinned) return;
+                      setRedeemingPinned(true);
+                      try {
+                        await redeemRewardOptimistic(rewardCardStats.pinned.id);
+                      } finally {
+                        setRedeemingPinned(false);
+                      }
+                    }}
+                    className="min-h-[34px] rounded-xl bg-[var(--accent)] px-3.5 text-xs font-semibold text-[var(--accent-ink)] transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                  >
+                    {redeemingPinned ? "Resgatando..." : "Resgatar agora"}
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3.5 py-3 text-xs text-[var(--ink-secondary)]">
+              <span>
+                Escolha uma recompensa pessoal para acompanhar a barra de progresso aqui.
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveTab("rewards")}
+                className="font-semibold text-[var(--accent)] hover:underline"
+              >
+                Escolher alvo
+              </button>
+            </div>
+          )}
         </section>
 
         {/* Grade assimétrica focada nas decisões de hoje */}

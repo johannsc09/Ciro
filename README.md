@@ -6,7 +6,7 @@
   </picture>
 
   <h1>Ciro</h1>
-  <p><strong>Assistente pessoal multimodal para rotina, finanças, metas visuais, hábitos, dieta e lembretes.</strong></p>
+  <p><strong>Assistente pessoal multimodal para rotina, finanças, metas visuais, hábitos, dieta, lembretes e recompensas.</strong></p>
 
   <p>
     <a href="https://ciro-app-two.vercel.app"><strong>Acessar Demo em Produção</strong></a>
@@ -36,7 +36,7 @@
 
 > **English Summary**
 >
-> **Ciro** is a full-stack personal AI assistant PWA built with **Next.js 16 (App Router)**, **React 19**, **TypeScript**, **Tailwind CSS v4**, **Supabase (Auth, PostgreSQL with RLS, Storage, `pg_cron` + `pg_net`)**, and **Google Gemini** (`gemini-3.5-flash-lite` with automatic fallback + real-time bidirectional voice via Gemini Live). Users manage personal and business finances (including credit cards, fractional monthly budgets without double counting, and pace-calculated savings goals), interactive freeform goal maps with AI-generated routes, tasks, recurring reminders with closed-browser Web Push notifications, habits, meal photo nutrition tracking, journaling, and automated weekly summaries.
+> **Ciro** is a full-stack personal AI assistant PWA built with **Next.js 16 (App Router)**, **React 19**, **TypeScript**, **Tailwind CSS v4**, **Supabase (Auth, PostgreSQL with RLS, Storage, `pg_cron` + `pg_net`)**, and **Google Gemini** (`gemini-3.5-flash-lite` with automatic fallback + real-time bidirectional voice via Gemini Live). Users manage personal and business finances (including credit cards, fractional monthly budgets without double counting, and pace-calculated savings goals), interactive freeform goal maps with AI-generated routes, tasks, recurring reminders with closed-browser Web Push notifications, habits, meal photo nutrition tracking, journaling, automated weekly summaries, and a **Rewards & Rhythm Points** system with personal rewards, milestones, unlockable SVG cosmetics, and an interactive Ciro companion.
 >
 > Live deployment: **[ciro-app-two.vercel.app](https://ciro-app-two.vercel.app)**
 
@@ -53,16 +53,17 @@ Em vez de preencher vários formulários espalhados, você pode simplesmente esc
 ## Módulos do Aplicativo
 
 ### 1. Agora (Painel do Dia)
-- **Briefing Diário Inteligente**: resumo diário personalizado gerado com base nas suas pendências, rotina e memória pessoal, salvo em cache por data para evitar chamadas desnecessárias.
+- **Briefing Diário Inteligente**: resumo diário personalizado gerado com base nas suas pendências, rotina, ritmo de recompensas e memória pessoal, salvo em cache por data para evitar chamadas desnecessárias.
 - **Barra de Comando Expansível + Estação Rápida**: acesso instantâneo ao Ciro na tela inicial com sugestões contextuais clicáveis, atalho para **Conversar por Voz**, **Foto de Prato** e **Nota de Áudio** (com trava mínima de 1,5s).
 - **Indicadores do Dia**: saldo do mês, hábitos concluídos hoje, tarefas abertas e calorias consumidas.
+- **Cartão de Ritmo e Recompensa Fixada**: acompanha seus **Pontos de Ritmo**, sequência de dias ativos, presença nos módulos do dia e barra de progresso da recompensa principal com resgate em 1 clique quando liberada.
 - **Pré-visualização do Financeiro**: acesso rápido direto da tela inicial às subcategorias **Lançamentos**, **Contas** (com baixa de pagamento em 1 clique e barra das estimativas) e **Metas**.
 
 ### 2. Conversa Multimodal e Modo Voz ao Vivo
 - **Entrada unificada**: texto com suporte a múltiplos parágrafos no celular (`Enter` quebra linha no mobile e envia pelo botão; no PC `Enter` envia e `Shift + Enter` quebra linha), gravação de áudio com proteção contra envios acidentais menores que `1,5s` e envio de fotos de refeições.
-- **Tool Calling real**: o assistente executa operações estruturadas (lançamentos, contas, estimativas, metas, tarefas, lembretes, hábitos, refeições, anotações e resoluções) e exibe cards interativos com botão de **Desfazer** e atalho direto para o módulo afetado.
+- **Tool Calling real**: o assistente executa operações estruturadas (lançamentos, contas, estimativas, metas, tarefas, lembretes, hábitos, refeições, anotações, resoluções, recompensas pessoais e cosméticos do Ciro) e exibe cards interativos com botão de **Desfazer** e atalho direto para o módulo afetado.
 - **Memória Pessoal e Tom do Ciro**: modal dedicado onde o usuário configura contexto recorrente (rotina, objetivos, restrições alimentares) e escolhe o estilo de resposta (`Direto`, `Equilibrado` ou `Acolhedor`).
-- **Modo Voz em Tempo Real**: ligação bidirecional de áudio via **Gemini Live** com emissão segura de token efêmero no backend (`/api/voice/token`).
+- **Modo Voz em Tempo Real**: ligação bidirecional de áudio via **Gemini Live** com emissão segura de token efêmero no backend (`/api/voice/token`) e avatar do Ciro refletindo os cosméticos equipados.
 
 ### 3. Finanças (Pessoal e Negócio)
 - **Filtros de escopo e período**: alterne entre **Todos / Pessoal / Negócio** e períodos **Diário / Mensal / Anual**, com configuração de renda fixa mensal.
@@ -81,7 +82,7 @@ Em vez de preencher vários formulários espalhados, você pode simplesmente esc
 - **IA integrada ao mapa**:
   - Geração de rotas (**Em Sequência** ou **Em Estrela**) com **prévia editável** antes de desenhar no quadro.
   - **Motor anticolisão** (`src/lib/resolutions/layout.ts`): posiciona cards gerados pela IA, criados manualmente ou movidos pelo usuário sempre em espaços livres com margem de respiro, sem sobreposição.
-  - Dicas práticas da IA por sub-meta, vínculo ao vivo com uma **Meta de Economia** e conversão direta em **Tarefa** (com prevenção de duplicatas).
+  - Dicas práticas da IA por sub-meta, vínculo ao vivo com uma **Meta de Economia** ou **Recompensa Pessoal** e conversão direta em **Tarefa** (com prevenção de duplicatas).
 
 ### 5. Rotina Diária e Consolidação
 - **Tarefas**: visualização em **Lista**, **Kanban** (A Fazer / Em Andamento / Concluídas) e **Calendário**, com prioridades e prazos.
@@ -91,8 +92,16 @@ Em vez de preencher vários formulários espalhados, você pode simplesmente esc
 - **Diário e Anotações**: registro de notas rápidas e entradas de diário com humor e busca instantânea.
 - **Resumo Semanal**: consolidado automático da semana (saldo, tarefas, hábitos, dieta e análise textual em Markdown).
 
-### 6. Experiência Geral
-- **Paleta de Comandos (`Ctrl + K`)**: busca unificada em tarefas, gastos, notas, metas e navegação rápida.
+### 6. Recompensas, Pontos de Ritmo e Companheiro Ciro
+- **Pontos de Ritmo (Ledger Idempotente)**: ganhe pontos automaticamente ao concluir tarefas (por prioridade), fazer check-in em hábitos, concluir sub-metas e metas principais no Mapa de Resoluções e manter presença diária nos módulos, com estorno exato caso uma conclusão seja desfeita.
+- **Recompensas Pessoais**: crie seus próprios prêmios reais (categorias `Pausa`, `Mimo`, `Experiência`, `Compra` e `Geral`, com sugestões rápidas e faixas de pontos), fixe um alvo principal para acompanhar na tela **Agora** e vincule recompensas diretamente a metas do **Mapa de Resoluções**.
+- **Marcos de Consistência (Milestones)**: 9 conquistas progressivas (como sequências de hábitos, entregas de tarefas, presença semanal e metas no mapa) que rendem bônus extras de pontos.
+- **Inventário e Cosméticos do Ciro**: 15 itens ilustrados em SVG editorial distribuídos em 4 slots (`Cabeça`, `Óculos`, `Corpo` e `Detalhe`), desbloqueados por conquistas reais de consistência ou resgatados como itens raros com Pontos de Ritmo. O visual equipado aparece no avatar da barra superior, na conversa, no modo voz e no personagem flutuante.
+- **Companheiro Ciro Interativo**: personagem animado que acompanha o uso do aplicativo, oferece dicas contextuais ao focar campos de formulário, celebra conquistas e conta com modo descanso persistente e suporte a `prefers-reduced-motion`.
+
+### 7. Experiência Geral
+- **Paleta de Comandos (`Ctrl + K`)**: busca unificada em tarefas, gastos, notas, metas, recompensas pessoais e navegação rápida.
+- **Indicador de Ritmo na Navegação**: pílula discreta na barra superior com saldo de Pontos de Ritmo, sequência de dias e contador de recompensas prontas para resgate.
 - **Tema Claro e Escuro nativo**: paleta quente editorial com ícones próprios em light e dark mode.
 - **Desfazer exclusões**: toast animado de 10 segundos para reverter exclusões acidentais em qualquer módulo.
 - **Animação em cascata (`Cascata Editorial`)**: transições suaves entre telas respeitando `prefers-reduced-motion`.
@@ -160,18 +169,20 @@ ciro-app/
 │   │   ├── CiroMemoryModal.tsx       # Memória pessoal e tom do assistente
 │   │   ├── CommandPalette.tsx        # Busca rápida e paleta de comandos (Ctrl+K)
 │   │   ├── chat/                     # Renderização limpa de Markdown e indicador de pensamento
+│   │   ├── ciro/                     # Avatar SVG customizável (CiroCharacter) e companheiro interativo
 │   │   ├── finances/                 # Gráficos financeiros e painel de cartões/faturas
-│   │   ├── views/                    # As 10 abas principais do aplicativo
+│   │   ├── views/                    # As 11 abas principais do aplicativo
 │   │   └── voice/                    # Overlay de conversa por voz em tempo real
 │   ├── context/
 │   │   ├── ThemeContext.tsx          # Alternância de tema claro/escuro
 │   │   └── TonyContext.tsx           # Estado global, ações otimistas, desfazer e alertas
 │   ├── lib/
 │   │   ├── ai/                       # Motor de chat, prompt, fallback de modelos, tools e resumo
-│   │   ├── data/                     # Repositório Supabase + fallback local JSON
+│   │   ├── data/                     # Repositórios Supabase (principal e recompensas) + fallback local JSON
 │   │   ├── finances/goal-pace.ts     # Cálculo de ritmo diário/mensal/anual das metas
 │   │   ├── push/web-push-server.ts   # Envio VAPID e limpeza de inscrições expiradas
 │   │   ├── resolutions/              # Helpers de cor/notas e motor anticolisão do mapa
+│   │   ├── rewards/                  # Motor de Pontos de Ritmo, marcos e catálogo de cosméticos
 │   │   ├── supabase/                 # Clients SSR/browser, config e storage
 │   │   ├── voice/audio-io.ts         # Captura e reprodução PCM para voz ao vivo
 │   │   ├── api-auth.ts               # Verificação de sessão nas rotas de API
@@ -181,7 +192,8 @@ ciro-app/
 │   ├── schema.sql                    # Schema base com tabelas e políticas RLS
 │   ├── migration_etapa3_finances.sql # Contas fixas, pagamentos mensais e cartões
 │   ├── migration_resolutions.sql     # Quadros, nós e conexões do Mapa de Resoluções
-│   └── migration_ciro_features.sql   # Memória IA, Web Push e Estimativas Mensais
+│   ├── migration_ciro_features.sql   # Memória IA, Web Push e Estimativas Mensais
+│   └── migration_rewards.sql         # Recompensas pessoais, ledger de pontos e cosméticos do Ciro
 ├── next.config.ts                    # Headers de segurança (CSP, HSTS, etc.) e SW headers
 └── vercel.json                       # Agendamento do resumo semanal
 ```
@@ -197,6 +209,7 @@ ciro-app/
 | **Finanças** | `/api/transactions`, `/api/subscriptions`, `/api/subscriptions/[id]/pay`, `/api/goals`, `/api/cards`, `/api/cards/[id]/invoice` | Lançamentos (com vínculo a contas/estimativas), contas fixas/estimativas, metas e faturas |
 | **Resoluções** | `/api/resolutions/boards`, `/api/resolutions/nodes`, `/api/resolutions/edges`, `/api/resolutions/generate`, `/api/resolutions/tip` | CRUD do mapa livre, geração de rotas pela IA e dicas por sub-meta |
 | **Rotina** | `/api/tasks`, `/api/reminders`, `/api/habits`, `/api/habits/[id]/toggle`, `/api/meals`, `/api/journal`, `/api/weekly-summary/generate` | Tarefas, lembretes recorrentes, hábitos, refeições, diário e resumo semanal |
+| **Recompensas** | `/api/rewards`, `/api/rewards/[id]`, `/api/rewards/[id]/redeem`, `/api/rewards/cosmetics` | Recompensas pessoais, resgate de prêmios, Pontos de Ritmo e desbloqueio/equipamento de cosméticos |
 | **Mídia & Push** | `GET /api/media`, `/api/push/subscribe`, `POST /api/push/test` | Proxy autenticado de mídia privada e gestão/teste de Web Push |
 | **Crons** | `POST /api/cron/reminders`, `GET /api/cron/weekly-summary` | Disparo de lembretes a cada 1 min e geração semanal (autenticados via `CRON_SECRET`) |
 
@@ -259,6 +272,7 @@ Execute os scripts SQL da pasta `supabase/` nesta ordem no SQL Editor:
 2. `supabase/migration_etapa3_finances.sql`
 3. `supabase/migration_resolutions.sql`
 4. `supabase/migration_ciro_features.sql`
+5. `supabase/migration_rewards.sql`
 
 ### 3. Scripts úteis
 
