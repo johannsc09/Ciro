@@ -267,9 +267,9 @@ export function RemindersView() {
 
         <form
           onSubmit={handleAdd}
-          className="ciro-reveal ciro-reveal-2 space-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4"
+          className="ciro-reveal ciro-reveal-2 w-full min-w-0 space-y-2 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4"
         >
-          <div className="grid items-end gap-2.5 sm:grid-cols-5">
+          <div className="grid min-w-0 items-end gap-2.5 sm:grid-cols-5">
             <div className="flex min-w-0 flex-col gap-1 sm:col-span-2">
               <label
                 htmlFor="reminder-title"
@@ -301,7 +301,7 @@ export function RemindersView() {
                 required
                 value={dateTime}
                 onChange={(e) => setDateTime(e.target.value)}
-                className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
+                className="block min-h-[42px] w-full min-w-0 max-w-full appearance-none rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
               />
             </div>
 

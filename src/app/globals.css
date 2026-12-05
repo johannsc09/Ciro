@@ -107,6 +107,21 @@
     transition: background-color 200ms ease, color 200ms ease;
   }
 
+  /* Evita overflow nativo de campos de data/hora no iOS Safari dentro de Grid/Flex */
+  input[type="date"],
+  input[type="datetime-local"] {
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    -webkit-appearance: none;
+    appearance: none;
+  }
+
+  input[type="date"]::-webkit-date-and-time-value,
+  input[type="datetime-local"]::-webkit-date-and-time-value {
+    text-align: left;
+  }
+
   /* R-39: Affordance de ponteiro em todos os controles interativos habilitados */
   a[href],
   button:not(:disabled),
