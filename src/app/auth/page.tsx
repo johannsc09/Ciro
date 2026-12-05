@@ -72,7 +72,7 @@ export default function AuthPage() {
           password,
         });
         if (err) throw err;
-        router.push("/");
+        router.replace("/");
         router.refresh();
       } else if (mode === "signup") {
         const { error: err } = await supabase.auth.signUp({

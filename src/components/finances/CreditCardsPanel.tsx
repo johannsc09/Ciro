@@ -7,10 +7,11 @@ import {
   Pencil,
   Plus,
   Trash2,
-  X,
 } from "lucide-react";
 import type { CardInvoice, CreditCard, FinanceScope } from "@/types/domain";
 import { useTony } from "@/context/TonyContext";
+import { CollapsibleCreatePanel } from "@/components/ui/CollapsibleCreatePanel";
+import { EditorModal } from "@/components/ui/EditorModal";
 
 function formatBRL(v: number) {
   return new Intl.NumberFormat("pt-BR", {
@@ -62,6 +63,8 @@ export function CreditCardsPanel({
     saveCreditCardOptimistic,
     saveCardInvoiceOptimistic,
   } = useTony();
+  // Criar cartão (painel expansível isolado)
+  const [createCardOpen, setCreateCardOpen] = useState(false);
   const [name, setName] = useState("");
   const [brand, setBrand] = useState("Mastercard");
   const [creditLimit, setCreditLimit] = useState("");
@@ -72,13 +75,24 @@ export function CreditCardsPanel({
   const [error, setError] = useState<string | null>(null);
   const [savingCard, setSavingCard] = useState(false);
 
+  // Editar cartão (modal flutuante isolado)
   const [editingCard, setEditingCard] = useState<CreditCard | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editBrand, setEditBrand] = useState("Mastercard");
+  const [editCreditLimit, setEditCreditLimit] = useState("");
+  const [editClosingDay, setEditClosingDay] = useState("25");
+  const [editDueDay, setEditDueDay] = useState("5");
+  const [editScope, setEditScope] = useState<FinanceScope>("personal");
+  const [editColor, setEditColor] = useState("amber");
+  const [editError, setEditError] = useState<string | null>(null);
+  const [savingEditCard, setSavingEditCard] = useState(false);
+
   const [editingInvKey, setEditingInvKey] = useState<string | null>(null);
   const [invDraft, setInvDraft] = useState("");
 
   const upcomingMonths = nextFourMonths(selectedMonthKey);
 
-  const handleSaveCard = async (e: React.FormEvent) => {
+  const handleCreateCard = async (e: React.FormEvent) => {
     e.preventDefault();
     if (savingCard) return;
     setError(null);
@@ -94,15 +108,14 @@ export function CreditCardsPanel({
       scope,
       color,
     };
-    const targetEditId = editingCard?.id ?? null;
 
     setName("");
     setCreditLimit("");
-    setEditingCard(null);
+    setCreateCardOpen(false);
     setSavingCard(true);
 
     try {
-      const result = await saveCreditCardOptimistic(payload, targetEditId);
+      const result = await saveCreditCardOptimistic(payload, null);
       if (!result.ok) {
         setError(result.error || "Não foi possível salvar o cartão agora.");
       }
@@ -111,16 +124,48 @@ export function CreditCardsPanel({
     }
   };
 
+  const handleUpdateCard = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCard || savingEditCard) return;
+    setEditError(null);
+    const limitVal = Number(editCreditLimit.replace(",", ".")) || 0;
+    if (!editName.trim()) return;
+
+    const targetId = editingCard.id;
+    const payload = {
+      name: editName.trim(),
+      brand: editBrand,
+      creditLimit: limitVal,
+      closingDay: Number(editClosingDay) || 1,
+      dueDay: Number(editDueDay) || 10,
+      scope: editScope,
+      color: editColor,
+    };
+
+    setSavingEditCard(true);
+    try {
+      const result = await saveCreditCardOptimistic(payload, targetId);
+      if (!result.ok) {
+        setEditError(result.error || "Não foi possível atualizar o cartão agora.");
+        return;
+      }
+      setEditingCard(null);
+    } finally {
+      setSavingEditCard(false);
+    }
+  };
+
   const startEditCard = (card: CreditCard) => {
     if (card.id.startsWith("__opt_card__")) return;
+    setEditError(null);
     setEditingCard(card);
-    setName(card.name);
-    setBrand(card.brand);
-    setCreditLimit(String(card.creditLimit));
-    setClosingDay(String(card.closingDay));
-    setDueDay(String(card.dueDay));
-    setScope(card.scope);
-    setColor(card.color);
+    setEditName(card.name);
+    setEditBrand(card.brand);
+    setEditCreditLimit(String(card.creditLimit));
+    setEditClosingDay(String(card.closingDay));
+    setEditDueDay(String(card.dueDay));
+    setEditScope(card.scope);
+    setEditColor(card.color);
   };
 
   const saveInvoice = async (
@@ -148,163 +193,165 @@ export function CreditCardsPanel({
         </div>
       )}
 
-      {/* Formulário Novo / Editar Cartão */}
-      <form
-        onSubmit={handleSaveCard}
-        className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4"
+      {/* Botão + Formulário Expansível Novo Cartão */}
+      <CollapsibleCreatePanel
+        open={createCardOpen}
+        onOpen={() => setCreateCardOpen(true)}
+        onClose={() => setCreateCardOpen(false)}
+        buttonLabel="Novo cartão"
+        title="Adicionar Cartão de Crédito"
       >
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold text-[var(--ink-primary)]">
-            {editingCard
-              ? `Editando cartão: ${editingCard.name}`
-              : "Adicionar Cartão de Crédito"}
-          </span>
-          {editingCard && (
+        <form onSubmit={handleCreateCard} className="space-y-3">
+          <div className="grid items-end gap-2.5 sm:grid-cols-4 lg:grid-cols-8">
+            <div className="flex min-w-0 flex-col gap-1">
+              <label
+                htmlFor="card-name"
+                className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+              >
+                Nome do cartão
+              </label>
+              <input
+                id="card-name"
+                type="text"
+                required
+                placeholder="Ex.: Nubank"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+              />
+            </div>
+
+            <div className="flex min-w-0 flex-col gap-1">
+              <label
+                htmlFor="card-brand"
+                className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+              >
+                Bandeira
+              </label>
+              <select
+                id="card-brand"
+                value={brand}
+                onChange={(e) => setBrand(e.target.value)}
+                className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
+              >
+                <option value="Mastercard">Mastercard</option>
+                <option value="Visa">Visa</option>
+                <option value="Elo">Elo</option>
+                <option value="Amex">Amex</option>
+              </select>
+            </div>
+
+            <div className="flex min-w-0 flex-col gap-1">
+              <label
+                htmlFor="card-limit"
+                className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+              >
+                Limite (R$)
+              </label>
+              <input
+                id="card-limit"
+                type="number"
+                step="0.01"
+                placeholder="0,00"
+                value={creditLimit}
+                onChange={(e) => setCreditLimit(e.target.value)}
+                className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+              />
+            </div>
+
+            <div className="flex min-w-0 flex-col gap-1">
+              <label
+                htmlFor="card-closing"
+                className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+              >
+                Dia fechamento
+              </label>
+              <input
+                id="card-closing"
+                type="number"
+                min={1}
+                max={31}
+                placeholder="1 a 31"
+                title="Dia de fechamento da fatura"
+                value={closingDay}
+                onChange={(e) => setClosingDay(e.target.value)}
+                className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
+              />
+            </div>
+
+            <div className="flex min-w-0 flex-col gap-1">
+              <label
+                htmlFor="card-due"
+                className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+              >
+                Dia vencimento
+              </label>
+              <input
+                id="card-due"
+                type="number"
+                min={1}
+                max={31}
+                placeholder="1 a 31"
+                title="Dia de vencimento da fatura"
+                value={dueDay}
+                onChange={(e) => setDueDay(e.target.value)}
+                className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
+              />
+            </div>
+
+            <div className="flex min-w-0 flex-col gap-1">
+              <label
+                htmlFor="card-scope"
+                className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+              >
+                Escopo
+              </label>
+              <select
+                id="card-scope"
+                value={scope}
+                onChange={(e) => setScope(e.target.value as FinanceScope)}
+                className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
+              >
+                <option value="personal">Pessoal</option>
+                <option value="business">Negócio</option>
+              </select>
+            </div>
+
+            <div className="flex min-w-0 flex-col gap-1">
+              <label
+                htmlFor="card-color"
+                className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+              >
+                Cor do cartão
+              </label>
+              <select
+                id="card-color"
+                value={color}
+                onChange={(e) => setColor(e.target.value)}
+                className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
+              >
+                <option value="amber">Terracota</option>
+                <option value="emerald">Sálvia</option>
+                <option value="sky">Azul</option>
+                <option value="violet">Ameixa</option>
+                <option value="zinc">Carvão</option>
+              </select>
+            </div>
+
             <button
-              type="button"
-              onClick={() => {
-                setEditingCard(null);
-                setName("");
-                setCreditLimit("");
-              }}
-              className="inline-flex items-center gap-1 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              type="submit"
+              disabled={savingCard}
+              className="flex min-h-[40px] w-full items-center justify-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
             >
-              <X aria-hidden={true} className="h-3.5 w-3.5" />
-              Cancelar
+              <Plus aria-hidden={true} className="h-3.5 w-3.5" />
+              <span>Adicionar</span>
             </button>
-          )}
-        </div>
-
-        <div className="grid items-end gap-2.5 sm:grid-cols-4 lg:grid-cols-7">
-          <div className="flex min-w-0 flex-col gap-1">
-            <label
-              htmlFor="card-name"
-              className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
-            >
-              Nome do cartão
-            </label>
-            <input
-              id="card-name"
-              type="text"
-              required
-              placeholder="Ex.: Nubank"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
-            />
           </div>
-
-          <div className="flex min-w-0 flex-col gap-1">
-            <label
-              htmlFor="card-brand"
-              className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
-            >
-              Bandeira
-            </label>
-            <select
-              id="card-brand"
-              value={brand}
-              onChange={(e) => setBrand(e.target.value)}
-              className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
-            >
-              <option value="Mastercard">Mastercard</option>
-              <option value="Visa">Visa</option>
-              <option value="Elo">Elo</option>
-              <option value="Amex">Amex</option>
-            </select>
-          </div>
-
-          <div className="flex min-w-0 flex-col gap-1">
-            <label
-              htmlFor="card-limit"
-              className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
-            >
-              Limite (R$)
-            </label>
-            <input
-              id="card-limit"
-              type="number"
-              step="0.01"
-              placeholder="0,00"
-              value={creditLimit}
-              onChange={(e) => setCreditLimit(e.target.value)}
-              className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
-            />
-          </div>
-
-          <div className="flex min-w-0 flex-col gap-1">
-            <label
-              htmlFor="card-closing"
-              className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
-            >
-              Dia fechamento
-            </label>
-            <input
-              id="card-closing"
-              type="number"
-              min={1}
-              max={31}
-              placeholder="1 a 31"
-              title="Dia de fechamento da fatura"
-              value={closingDay}
-              onChange={(e) => setClosingDay(e.target.value)}
-              className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
-            />
-          </div>
-
-          <div className="flex min-w-0 flex-col gap-1">
-            <label
-              htmlFor="card-due"
-              className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
-            >
-              Dia vencimento
-            </label>
-            <input
-              id="card-due"
-              type="number"
-              min={1}
-              max={31}
-              placeholder="1 a 31"
-              title="Dia de vencimento da fatura"
-              value={dueDay}
-              onChange={(e) => setDueDay(e.target.value)}
-              className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
-            />
-          </div>
-
-          <div className="flex min-w-0 flex-col gap-1">
-            <label
-              htmlFor="card-color"
-              className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
-            >
-              Cor do cartão
-            </label>
-            <select
-              id="card-color"
-              value={color}
-              onChange={(e) => setColor(e.target.value)}
-              className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
-            >
-              <option value="amber">Terracota</option>
-              <option value="emerald">Sálvia</option>
-              <option value="sky">Azul</option>
-              <option value="violet">Ameixa</option>
-              <option value="zinc">Carvão</option>
-            </select>
-          </div>
-
-          <button
-            type="submit"
-            className="flex min-h-[40px] w-full items-center justify-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
-          >
-            <Plus aria-hidden={true} className="h-3.5 w-3.5" />
-            <span>{editingCard ? "Salvar" : "Adicionar"}</span>
-          </button>
-        </div>
-        <p className="text-[11px] leading-snug text-[var(--ink-muted)]">
-          Ex.: Cartão Nubank ou Itaú, informe limite e dias de fechamento e vencimento.
-        </p>
-      </form>
+          <p className="text-[11px] leading-snug text-[var(--ink-muted)]">
+            Ex.: Cartão Nubank ou Itaú, informe limite e dias de fechamento e vencimento.
+          </p>
+        </form>
+      </CollapsibleCreatePanel>
 
       {/* Lista de Cartões + Próximas Faturas */}
       {cards.length === 0 ? (
@@ -505,6 +552,161 @@ export function CreditCardsPanel({
           })}
         </div>
       )}
+
+      {/* Modal de Edição: Cartão de Crédito */}
+      <EditorModal
+        open={Boolean(editingCard)}
+        title="Editar Cartão"
+        subtitle={editingCard ? `Ajuste os dados de "${editingCard.name}".` : undefined}
+        onClose={() => setEditingCard(null)}
+        onSubmit={handleUpdateCard}
+        onDelete={
+          editingCard
+            ? async () => {
+                const target = editingCard;
+                setEditingCard(null);
+                await deleteWithUndo({ type: "credit_card", item: target });
+              }
+            : undefined
+        }
+        saving={savingEditCard}
+        error={editError}
+      >
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="flex min-w-0 flex-col gap-1 sm:col-span-2">
+            <label
+              htmlFor="edit-card-name"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Nome do cartão
+            </label>
+            <input
+              id="edit-card-name"
+              type="text"
+              required
+              placeholder="Ex.: Nubank"
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+            />
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-card-brand"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Bandeira
+            </label>
+            <select
+              id="edit-card-brand"
+              value={editBrand}
+              onChange={(e) => setEditBrand(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)]"
+            >
+              <option value="Mastercard">Mastercard</option>
+              <option value="Visa">Visa</option>
+              <option value="Elo">Elo</option>
+              <option value="Amex">Amex</option>
+            </select>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-card-limit"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Limite (R$)
+            </label>
+            <input
+              id="edit-card-limit"
+              type="number"
+              step="0.01"
+              placeholder="0,00"
+              value={editCreditLimit}
+              onChange={(e) => setEditCreditLimit(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+            />
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-card-closing"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Dia fechamento
+            </label>
+            <input
+              id="edit-card-closing"
+              type="number"
+              min={1}
+              max={31}
+              placeholder="1 a 31"
+              value={editClosingDay}
+              onChange={(e) => setEditClosingDay(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)]"
+            />
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-card-due"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Dia vencimento
+            </label>
+            <input
+              id="edit-card-due"
+              type="number"
+              min={1}
+              max={31}
+              placeholder="1 a 31"
+              value={editDueDay}
+              onChange={(e) => setEditDueDay(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)]"
+            />
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-card-scope"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Escopo
+            </label>
+            <select
+              id="edit-card-scope"
+              value={editScope}
+              onChange={(e) => setEditScope(e.target.value as FinanceScope)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)]"
+            >
+              <option value="personal">Pessoal</option>
+              <option value="business">Negócio</option>
+            </select>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-card-color"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Cor do cartão
+            </label>
+            <select
+              id="edit-card-color"
+              value={editColor}
+              onChange={(e) => setEditColor(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)]"
+            >
+              <option value="amber">Terracota</option>
+              <option value="emerald">Sálvia</option>
+              <option value="sky">Azul</option>
+              <option value="violet">Ameixa</option>
+              <option value="zinc">Carvão</option>
+            </select>
+          </div>
+        </div>
+      </EditorModal>
     </div>
   );
 }

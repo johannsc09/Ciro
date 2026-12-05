@@ -161,7 +161,7 @@ export function AppShell() {
     const supabase = createBrowserSupabaseClient();
     if (supabase) {
       await supabase.auth.signOut();
-      window.location.href = "/auth";
+      window.location.replace("/auth");
     }
   };
 
@@ -652,7 +652,7 @@ export function AppShell() {
           id="main-content"
           className="relative min-h-0 flex-1 overflow-hidden"
         >
-          {!loading && (
+          {!loading && data && (
             <div key={activeTab} className="h-full">
               {renderView()}
             </div>

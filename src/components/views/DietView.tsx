@@ -16,6 +16,8 @@ import {
   X,
 } from "lucide-react";
 import { useTony } from "@/context/TonyContext";
+import { CollapsibleCreatePanel } from "@/components/ui/CollapsibleCreatePanel";
+import { EditorModal } from "@/components/ui/EditorModal";
 import type { MealEntry, MealType } from "@/types/domain";
 
 const MEAL_LABELS: Record<MealType, string> = {
@@ -46,14 +48,26 @@ export function DietView() {
   const [goalProt, setGoalProt] = useState("");
   const [goalCarb, setGoalCarb] = useState("");
   const [goalFat, setGoalFat] = useState("");
+  const [savingGoals, setSavingGoals] = useState(false);
 
-  const [editingMeal, setEditingMeal] = useState<MealEntry | null>(null);
+  // Criar refeição (painel expansível isolado)
+  const [createMealOpen, setCreateMealOpen] = useState(false);
   const [mealTypeHint, setMealTypeHint] = useState<MealType>("lunch");
   const [name, setName] = useState("");
   const [calories, setCalories] = useState("");
   const [proteinG, setProteinG] = useState("");
   const [carbsG, setCarbsG] = useState("");
   const [fatG, setFatG] = useState("");
+
+  // Editar refeição (modal flutuante isolado)
+  const [editingMeal, setEditingMeal] = useState<MealEntry | null>(null);
+  const [editMealType, setEditMealType] = useState<MealType>("lunch");
+  const [editName, setEditName] = useState("");
+  const [editCalories, setEditCalories] = useState("");
+  const [editProteinG, setEditProteinG] = useState("");
+  const [editCarbsG, setEditCarbsG] = useState("");
+  const [editFatG, setEditFatG] = useState("");
+  const [savingEditMeal, setSavingEditMeal] = useState(false);
 
   const photoInputRef = useRef<HTMLInputElement>(null);
 
@@ -106,7 +120,7 @@ export function DietView() {
     setGoalProt(String(profile?.dailyProteinGoal ?? 140));
     setGoalCarb(String(profile?.dailyCarbsGoal ?? 220));
     setGoalFat(String(profile?.dailyFatGoal ?? 70));
-    setEditingGoals((v) => !v);
+    setEditingGoals(true);
   };
 
   const applyPreset = (
@@ -123,18 +137,23 @@ export function DietView() {
 
   const handleSaveGoals = async (e: React.FormEvent) => {
     e.preventDefault();
-    await fetch("/api/profile", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        dailyCalorieGoal: Number(goalCal) || 2100,
-        dailyProteinGoal: Number(goalProt) || 140,
-        dailyCarbsGoal: Number(goalCarb) || 220,
-        dailyFatGoal: Number(goalFat) || 70,
-      }),
-    });
-    setEditingGoals(false);
-    await refresh();
+    setSavingGoals(true);
+    try {
+      await fetch("/api/profile", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          dailyCalorieGoal: Number(goalCal) || 2100,
+          dailyProteinGoal: Number(goalProt) || 140,
+          dailyCarbsGoal: Number(goalCarb) || 220,
+          dailyFatGoal: Number(goalFat) || 70,
+        }),
+      });
+      setEditingGoals(false);
+      await refresh();
+    } finally {
+      setSavingGoals(false);
+    }
   };
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -144,50 +163,65 @@ export function DietView() {
     await sendChat({ imageFile: file, mealTypeHint });
   };
 
-  const handleSaveMeal = async (e: React.FormEvent) => {
+  const handleCreateMeal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !calories) return;
 
-    const payload = {
-      name: name.trim(),
-      mealType: mealTypeHint,
-      calories: Number(calories),
-      proteinG: Number(proteinG || 0),
-      carbsG: Number(carbsG || 0),
-      fatG: Number(fatG || 0),
-    };
-
-    if (editingMeal) {
-      await fetch(`/api/meals/${editingMeal.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      setEditingMeal(null);
-    } else {
-      await fetch("/api/meals", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-    }
+    await fetch("/api/meals", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: name.trim(),
+        mealType: mealTypeHint,
+        calories: Number(calories),
+        proteinG: Number(proteinG || 0),
+        carbsG: Number(carbsG || 0),
+        fatG: Number(fatG || 0),
+      }),
+    });
 
     setName("");
     setCalories("");
     setProteinG("");
     setCarbsG("");
     setFatG("");
+    setCreateMealOpen(false);
     await refresh();
+  };
+
+  const handleUpdateMeal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingMeal || !editName.trim() || !editCalories) return;
+
+    setSavingEditMeal(true);
+    try {
+      await fetch(`/api/meals/${editingMeal.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: editName.trim(),
+          mealType: editMealType,
+          calories: Number(editCalories),
+          proteinG: Number(editProteinG || 0),
+          carbsG: Number(editCarbsG || 0),
+          fatG: Number(editFatG || 0),
+        }),
+      });
+      setEditingMeal(null);
+      await refresh();
+    } finally {
+      setSavingEditMeal(false);
+    }
   };
 
   const startEditMeal = (meal: MealEntry) => {
     setEditingMeal(meal);
-    setMealTypeHint(meal.mealType);
-    setName(meal.name);
-    setCalories(String(meal.calories));
-    setProteinG(String(meal.proteinG));
-    setCarbsG(String(meal.carbsG));
-    setFatG(String(meal.fatG));
+    setEditMealType(meal.mealType);
+    setEditName(meal.name);
+    setEditCalories(String(meal.calories));
+    setEditProteinG(String(meal.proteinG));
+    setEditCarbsG(String(meal.carbsG));
+    setEditFatG(String(meal.fatG));
   };
 
   const macroCards = [
@@ -274,110 +308,6 @@ export function DietView() {
             </button>
           </div>
         </div>
-
-        {/* Editor de Metas Diárias */}
-        {editingGoals && (
-          <form
-            onSubmit={handleSaveGoals}
-            className="space-y-3 rounded-2xl border border-[var(--accent)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-elevated)]"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[var(--ink-primary)]">
-                Metas Diárias de Calorias e Macronutrientes
-              </span>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => applyPreset(1700, 130, 160, 55)}
-                  className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--accent)]"
-                >
-                  Secar (1700 kcal)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyPreset(2100, 140, 220, 70)}
-                  className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--accent)]"
-                >
-                  Manter (2100 kcal)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyPreset(2700, 175, 320, 80)}
-                  className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--accent)]"
-                >
-                  Ganho (2700 kcal)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setEditingGoals(false)}
-                  aria-label="Fechar editor de metas"
-                  className="p-1 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                >
-                  <X aria-hidden={true} className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-
-            <div className="grid gap-2.5 sm:grid-cols-5">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
-                  Calorias (kcal)
-                </label>
-                <input
-                  type="number"
-                  required
-                  value={goalCal}
-                  onChange={(e) => setGoalCal(e.target.value)}
-                  className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
-                  Proteína (g)
-                </label>
-                <input
-                  type="number"
-                  required
-                  value={goalProt}
-                  onChange={(e) => setGoalProt(e.target.value)}
-                  className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
-                  Carboidrato (g)
-                </label>
-                <input
-                  type="number"
-                  required
-                  value={goalCarb}
-                  onChange={(e) => setGoalCarb(e.target.value)}
-                  className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
-                  Gordura (g)
-                </label>
-                <input
-                  type="number"
-                  required
-                  value={goalFat}
-                  onChange={(e) => setGoalFat(e.target.value)}
-                  className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)]"
-                />
-              </div>
-              <div className="flex items-end">
-                <button
-                  type="submit"
-                  className="min-h-[40px] w-full rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
-                >
-                  Salvar Metas
-                </button>
-              </div>
-            </div>
-          </form>
-        )}
 
         {/* Navegador de Dia */}
         <div className="ciro-reveal ciro-reveal-2 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5">
@@ -522,160 +452,138 @@ export function DietView() {
           </div>
         </div>
 
-        {/* Form Manual / Edição */}
-        <form
-          onSubmit={handleSaveMeal}
-          className="ciro-reveal ciro-reveal-5 space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4"
-        >
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-[var(--ink-primary)]">
-              {editingMeal
-                ? `Editando refeição: ${editingMeal.name}`
-                : "Registrar Refeição Manualmente"}
-            </span>
-            {editingMeal && (
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingMeal(null);
-                  setName("");
-                  setCalories("");
-                  setProteinG("");
-                  setCarbsG("");
-                  setFatG("");
-                }}
-                className="inline-flex items-center gap-1 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-              >
-                <X aria-hidden={true} className="h-3.5 w-3.5" />
-                Cancelar
-              </button>
-            )}
-          </div>
+        {/* Botão + Form Expansível Registrar Refeição */}
+        <div className="ciro-reveal ciro-reveal-5">
+          <CollapsibleCreatePanel
+            open={createMealOpen}
+            onOpen={() => setCreateMealOpen(true)}
+            onClose={() => setCreateMealOpen(false)}
+            buttonLabel="Registrar refeição"
+            title="Registrar Refeição Manualmente"
+          >
+            <form onSubmit={handleCreateMeal} className="space-y-3">
+              <div className="grid items-end gap-2.5 sm:grid-cols-4 lg:grid-cols-8">
+                <div className="flex min-w-0 flex-col gap-1">
+                  <label
+                    htmlFor="meal-type"
+                    className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                  >
+                    Refeição
+                  </label>
+                  <select
+                    id="meal-type"
+                    value={mealTypeHint}
+                    onChange={(e) => setMealTypeHint(e.target.value as MealType)}
+                    className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
+                  >
+                    <option value="breakfast">Café da manhã</option>
+                    <option value="lunch">Almoço</option>
+                    <option value="dinner">Jantar</option>
+                    <option value="snack">Lanche</option>
+                  </select>
+                </div>
 
-          <div className="grid items-end gap-2.5 sm:grid-cols-4 lg:grid-cols-8">
-            <div className="flex min-w-0 flex-col gap-1">
-              <label
-                htmlFor="meal-type"
-                className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
-              >
-                Refeição
-              </label>
-              <select
-                id="meal-type"
-                value={mealTypeHint}
-                onChange={(e) => setMealTypeHint(e.target.value as MealType)}
-                className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
-              >
-                <option value="breakfast">Café da manhã</option>
-                <option value="lunch">Almoço</option>
-                <option value="dinner">Jantar</option>
-                <option value="snack">Lanche</option>
-              </select>
-            </div>
+                <div className="flex min-w-0 flex-col gap-1 sm:col-span-2 lg:col-span-2">
+                  <label
+                    htmlFor="meal-name"
+                    className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                  >
+                    O que você comeu
+                  </label>
+                  <input
+                    id="meal-name"
+                    type="text"
+                    required
+                    placeholder="Ex.: Omelete"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+                  />
+                </div>
 
-            <div className="flex min-w-0 flex-col gap-1 sm:col-span-2 lg:col-span-2">
-              <label
-                htmlFor="meal-name"
-                className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
-              >
-                O que você comeu
-              </label>
-              <input
-                id="meal-name"
-                type="text"
-                required
-                placeholder="Ex.: Omelete"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
-              />
-            </div>
+                <div className="flex min-w-0 flex-col gap-1">
+                  <label
+                    htmlFor="meal-kcal"
+                    className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                  >
+                    Calorias (kcal)
+                  </label>
+                  <input
+                    id="meal-kcal"
+                    type="number"
+                    required
+                    placeholder="0"
+                    value={calories}
+                    onChange={(e) => setCalories(e.target.value)}
+                    className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+                  />
+                </div>
 
-            <div className="flex min-w-0 flex-col gap-1">
-              <label
-                htmlFor="meal-kcal"
-                className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
-              >
-                Calorias (kcal)
-              </label>
-              <input
-                id="meal-kcal"
-                type="number"
-                required
-                placeholder="0"
-                value={calories}
-                onChange={(e) => setCalories(e.target.value)}
-                className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
-              />
-            </div>
+                <div className="flex min-w-0 flex-col gap-1">
+                  <label
+                    htmlFor="meal-prot"
+                    className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                  >
+                    Proteína (g)
+                  </label>
+                  <input
+                    id="meal-prot"
+                    type="number"
+                    placeholder="0"
+                    value={proteinG}
+                    onChange={(e) => setProteinG(e.target.value)}
+                    className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+                  />
+                </div>
 
-            <div className="flex min-w-0 flex-col gap-1">
-              <label
-                htmlFor="meal-prot"
-                className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
-              >
-                Proteína (g)
-              </label>
-              <input
-                id="meal-prot"
-                type="number"
-                placeholder="0"
-                value={proteinG}
-                onChange={(e) => setProteinG(e.target.value)}
-                className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
-              />
-            </div>
+                <div className="flex min-w-0 flex-col gap-1">
+                  <label
+                    htmlFor="meal-carb"
+                    className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                  >
+                    Carboidrato (g)
+                  </label>
+                  <input
+                    id="meal-carb"
+                    type="number"
+                    placeholder="0"
+                    value={carbsG}
+                    onChange={(e) => setCarbsG(e.target.value)}
+                    className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+                  />
+                </div>
 
-            <div className="flex min-w-0 flex-col gap-1">
-              <label
-                htmlFor="meal-carb"
-                className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
-              >
-                Carboidrato (g)
-              </label>
-              <input
-                id="meal-carb"
-                type="number"
-                placeholder="0"
-                value={carbsG}
-                onChange={(e) => setCarbsG(e.target.value)}
-                className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
-              />
-            </div>
+                <div className="flex min-w-0 flex-col gap-1">
+                  <label
+                    htmlFor="meal-fat"
+                    className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                  >
+                    Gordura (g)
+                  </label>
+                  <input
+                    id="meal-fat"
+                    type="number"
+                    placeholder="0"
+                    value={fatG}
+                    onChange={(e) => setFatG(e.target.value)}
+                    className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+                  />
+                </div>
 
-            <div className="flex min-w-0 flex-col gap-1">
-              <label
-                htmlFor="meal-fat"
-                className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
-              >
-                Gordura (g)
-              </label>
-              <input
-                id="meal-fat"
-                type="number"
-                placeholder="0"
-                value={fatG}
-                onChange={(e) => setFatG(e.target.value)}
-                className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
-              />
-            </div>
-
-            <button
-              type="submit"
-              className="flex min-h-[40px] w-full items-center justify-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
-            >
-              {editingMeal ? (
-                <Check aria-hidden={true} className="h-3.5 w-3.5" />
-              ) : (
-                <Plus aria-hidden={true} className="h-3.5 w-3.5" />
-              )}
-              <span>{editingMeal ? "Salvar" : "Adicionar"}</span>
-            </button>
-          </div>
-          <p className="text-[11px] leading-snug text-[var(--ink-muted)]">
-            Ex.: Omelete com aveia, frango grelhado com arroz ou vitamina de banana.
-          </p>
-        </form>
+                <button
+                  type="submit"
+                  className="flex min-h-[40px] w-full items-center justify-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
+                >
+                  <Plus aria-hidden={true} className="h-3.5 w-3.5" />
+                  <span>Adicionar</span>
+                </button>
+              </div>
+              <p className="text-[11px] leading-snug text-[var(--ink-muted)]">
+                Ex.: Omelete com aveia, frango grelhado com arroz ou vitamina de banana.
+              </p>
+            </form>
+          </CollapsibleCreatePanel>
+        </div>
 
         {/* Refeições agrupadas por tipo */}
         {dayMeals.length === 0 ? (
@@ -775,6 +683,237 @@ export function DietView() {
           </div>
         )}
       </div>
+
+      {/* Modal de Edição: Metas Diárias da Dieta */}
+      <EditorModal
+        open={editingGoals}
+        title="Metas Diárias da Dieta"
+        subtitle="Ajuste seu alvo diário de calorias e macronutrientes."
+        onClose={() => setEditingGoals(false)}
+        onSubmit={handleSaveGoals}
+        saving={savingGoals}
+        submitLabel="Salvar metas"
+        headerExtra={
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => applyPreset(1700, 130, 160, 55)}
+              className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-primary)] transition hover:border-[var(--accent)]"
+            >
+              Secar (1700 kcal)
+            </button>
+            <button
+              type="button"
+              onClick={() => applyPreset(2100, 140, 220, 70)}
+              className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-primary)] transition hover:border-[var(--accent)]"
+            >
+              Manter (2100 kcal)
+            </button>
+            <button
+              type="button"
+              onClick={() => applyPreset(2700, 175, 320, 80)}
+              className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-primary)] transition hover:border-[var(--accent)]"
+            >
+              Ganho (2700 kcal)
+            </button>
+          </div>
+        }
+      >
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-goal-kcal"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Calorias (kcal)
+            </label>
+            <input
+              id="edit-goal-kcal"
+              type="number"
+              required
+              value={goalCal}
+              onChange={(e) => setGoalCal(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)]"
+            />
+          </div>
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-goal-prot"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Proteína (g)
+            </label>
+            <input
+              id="edit-goal-prot"
+              type="number"
+              required
+              value={goalProt}
+              onChange={(e) => setGoalProt(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)]"
+            />
+          </div>
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-goal-carb"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Carboidrato (g)
+            </label>
+            <input
+              id="edit-goal-carb"
+              type="number"
+              required
+              value={goalCarb}
+              onChange={(e) => setGoalCarb(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)]"
+            />
+          </div>
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-goal-fat"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Gordura (g)
+            </label>
+            <input
+              id="edit-goal-fat"
+              type="number"
+              required
+              value={goalFat}
+              onChange={(e) => setGoalFat(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)]"
+            />
+          </div>
+        </div>
+      </EditorModal>
+
+      {/* Modal de Edição: Refeição */}
+      <EditorModal
+        open={Boolean(editingMeal)}
+        title="Editar Refeição"
+        subtitle={editingMeal ? `Ajuste os valores de "${editingMeal.name}".` : undefined}
+        onClose={() => setEditingMeal(null)}
+        onSubmit={handleUpdateMeal}
+        onDelete={
+          editingMeal
+            ? async () => {
+                const target = editingMeal;
+                setEditingMeal(null);
+                await deleteWithUndo({ type: "meal", item: target });
+              }
+            : undefined
+        }
+        saving={savingEditMeal}
+      >
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-meal-type"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Refeição
+            </label>
+            <select
+              id="edit-meal-type"
+              value={editMealType}
+              onChange={(e) => setEditMealType(e.target.value as MealType)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)]"
+            >
+              <option value="breakfast">Café da manhã</option>
+              <option value="lunch">Almoço</option>
+              <option value="dinner">Jantar</option>
+              <option value="snack">Lanche</option>
+            </select>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-meal-name"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              O que você comeu
+            </label>
+            <input
+              id="edit-meal-name"
+              type="text"
+              required
+              placeholder="Ex.: Omelete"
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+            />
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-meal-kcal"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Calorias (kcal)
+            </label>
+            <input
+              id="edit-meal-kcal"
+              type="number"
+              required
+              placeholder="0"
+              value={editCalories}
+              onChange={(e) => setEditCalories(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)]"
+            />
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-meal-prot"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Proteína (g)
+            </label>
+            <input
+              id="edit-meal-prot"
+              type="number"
+              placeholder="0"
+              value={editProteinG}
+              onChange={(e) => setEditProteinG(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)]"
+            />
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-meal-carb"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Carboidrato (g)
+            </label>
+            <input
+              id="edit-meal-carb"
+              type="number"
+              placeholder="0"
+              value={editCarbsG}
+              onChange={(e) => setEditCarbsG(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)]"
+            />
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-meal-fat"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Gordura (g)
+            </label>
+            <input
+              id="edit-meal-fat"
+              type="number"
+              placeholder="0"
+              value={editFatG}
+              onChange={(e) => setEditFatG(e.target.value)}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)]"
+            />
+          </div>
+        </div>
+      </EditorModal>
     </div>
   );
 }

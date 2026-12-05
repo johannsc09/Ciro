@@ -558,19 +558,33 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
   );
 
   const refresh = useCallback(async () => {
+    let redirecting = false;
     try {
       const res = await fetch("/api/overview", { cache: "no-store" });
       if (res.status === 401) {
-        window.location.href = "/auth";
+        redirecting = true;
+        window.location.replace("/auth");
         return;
       }
       if (!res.ok) return;
       const json = (await res.json()) as OverviewPayload;
       setData(json);
     } finally {
-      setLoading(false);
+      if (!redirecting) {
+        setLoading(false);
+      }
     }
   }, []);
+
+  useEffect(() => {
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        void refresh();
+      }
+    };
+    window.addEventListener("pageshow", onPageShow);
+    return () => window.removeEventListener("pageshow", onPageShow);
+  }, [refresh]);
 
   useEffect(() => {
     void refresh().then(() => {
@@ -691,6 +705,10 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
       method: "POST",
       body: form,
     });
+    if (res.status === 401) {
+      window.location.replace("/auth");
+      throw new Error("Sessão expirada. Faça login novamente.");
+    }
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error || "Erro ao enviar mensagem");
