@@ -113,7 +113,7 @@ export function FinancesView() {
   const [txSavingsGoalId, setTxSavingsGoalId] = useState("");
   const [txDate, setTxDate] = useState(todayDateKey);
   const [txSearch, setTxSearch] = useState("");
-  const [txTypeFilter, setTxTypeFilter] = useState<"all" | TransactionType>("all");
+  const [txTypeFilter, setTxTypeFilter] = useState<"all" | TransactionType | "goals">("all");
 
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [editTxKind, setEditTxKind] = useState<TxFormKind>("expense");
@@ -508,7 +508,13 @@ export function FinancesView() {
   // Filtro de pesquisa da lista de lançamentos
   const filteredTransactions = useMemo(() => {
     return periodTransactions.filter((t) => {
-      if (txTypeFilter !== "all" && t.type !== txTypeFilter) return false;
+      if (txTypeFilter === "goals") {
+        if (!t.savingsGoalId) return false;
+      } else if (txTypeFilter === "expense") {
+        if (t.type !== "expense" || Boolean(t.savingsGoalId)) return false;
+      } else if (txTypeFilter === "income") {
+        if (t.type !== "income" || Boolean(t.savingsGoalId)) return false;
+      }
       if (txSearch.trim()) {
         const q = txSearch.toLowerCase();
         return (
@@ -988,7 +994,10 @@ export function FinancesView() {
               {formatBRL(stats.totalInflow)}
             </div>
             <div className="mt-1 text-xs tabular-nums text-[var(--ink-secondary)]">
-              Lançamentos: {formatBRL(stats.txIncome)}
+              Lançamentos: {formatBRL(Math.max(0, stats.txIncome - stats.txGoalWithdraw))}
+              {stats.txGoalWithdraw > 0
+                ? ` · Resgates: ${formatBRL(stats.txGoalWithdraw)}`
+                : ""}
             </div>
           </div>
 
@@ -1064,6 +1073,47 @@ export function FinancesView() {
         {/* SUBTAB 1: VISÃO GERAL & GRÁFICOS */}
         {subTab === "overview" && (
           <div className="ciro-reveal ciro-reveal-5 space-y-5">
+            {(stats.txGoalDeposit > 0 || stats.txGoalWithdraw > 0) && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                    <PiggyBank aria-hidden={true} className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[var(--ink-primary)]">
+                      Guardado em metas ({periodTitle})
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs tabular-nums text-[var(--ink-secondary)]">
+                      <span>
+                        Depósitos:{" "}
+                        <strong className="text-[var(--accent)]">
+                          {formatBRL(stats.txGoalDeposit)}
+                        </strong>
+                      </span>
+                      {stats.txGoalWithdraw > 0 && (
+                        <span>
+                          Resgates:{" "}
+                          <strong className="text-[var(--sage-ink)]">
+                            {formatBRL(stats.txGoalWithdraw)}
+                          </strong>
+                        </span>
+                      )}
+                      <span className="text-[11px] text-[var(--ink-muted)]">
+                        Separado dos gastos comuns por categoria
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSubTab("goals")}
+                  className="text-xs font-semibold text-[var(--accent)] hover:underline"
+                >
+                  Ver metas
+                </button>
+              </div>
+            )}
+
             <div className="grid gap-5 lg:grid-cols-2">
               <IncomeExpenseBarChart
                 title={
@@ -1294,6 +1344,15 @@ export function FinancesView() {
                         } else {
                           setTxSavingsGoalId("");
                           if (nextKind === "income") setTxSubscriptionId("");
+                          if (txCategory === "Metas") {
+                            setTxCategory(nextKind === "income" ? "Salário" : "Alimentação");
+                          }
+                          if (
+                            txDesc.startsWith("Depósito em ") ||
+                            txDesc.startsWith("Resgate de ")
+                          ) {
+                            setTxDesc("");
+                          }
                         }
                       }}
                       className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
@@ -1396,7 +1455,11 @@ export function FinancesView() {
 
                   <button
                     type="submit"
-                    className="flex min-h-[40px] w-full items-center justify-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
+                    disabled={
+                      (txKind === "goal_deposit" || txKind === "goal_withdraw") &&
+                      !txSavingsGoalId
+                    }
+                    className="flex min-h-[40px] w-full items-center justify-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:opacity-45"
                   >
                     <Plus aria-hidden={true} className="h-3.5 w-3.5" />
                     <span>Adicionar</span>
@@ -1525,6 +1588,7 @@ export function FinancesView() {
                     ["all", "Todos"],
                     ["income", "Receitas"],
                     ["expense", "Despesas"],
+                    ["goals", "Metas"],
                   ] as const
                 ).map(([v, l]) => (
                   <button
@@ -2488,6 +2552,15 @@ export function FinancesView() {
                 } else {
                   setEditTxSavingsGoalId("");
                   if (nextKind === "income") setEditTxSubscriptionId("");
+                  if (editTxCategory === "Metas") {
+                    setEditTxCategory(nextKind === "income" ? "Salário" : "Alimentação");
+                  }
+                  if (
+                    editTxDesc.startsWith("Depósito em ") ||
+                    editTxDesc.startsWith("Resgate de ")
+                  ) {
+                    setEditTxDesc("");
+                  }
                 }
               }}
               className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)]"

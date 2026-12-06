@@ -1124,28 +1124,31 @@ export async function updateSavingsGoal(
   }
 ): Promise<SavingsGoal | null> {
   if (isLocalMode(userId)) {
+    let actualDelta = 0;
     const updated = await updateLocalStore((store) => {
       const g = store.savingsGoals.find((item) => item.id === id);
       if (!g) return null;
+      const prevAmount = Number(g.currentAmount);
       if (patch.name !== undefined) g.name = patch.name;
       if (patch.scope !== undefined) g.scope = patch.scope;
       if (typeof patch.targetAmount === "number") g.targetAmount = Math.max(1, patch.targetAmount);
       if (patch.deadline !== undefined) g.deadline = patch.deadline;
       if (typeof patch.addAmount === "number") {
-        g.currentAmount = Math.max(0, g.currentAmount + patch.addAmount);
+        g.currentAmount = Math.max(0, prevAmount + patch.addAmount);
+        actualDelta = g.currentAmount - prevAmount;
       } else if (typeof patch.currentAmount === "number") {
         g.currentAmount = Math.max(0, patch.currentAmount);
       }
       return { ...g };
     });
-    if (updated && patch.recordTransaction && typeof patch.addAmount === "number" && patch.addAmount !== 0) {
+    if (updated && patch.recordTransaction && typeof patch.addAmount === "number" && actualDelta !== 0) {
       await createTransaction(userId, {
         scope: updated.scope,
-        type: patch.addAmount > 0 ? "expense" : "income",
-        amount: Math.abs(patch.addAmount),
+        type: actualDelta > 0 ? "expense" : "income",
+        amount: Math.abs(actualDelta),
         category: "Metas",
         description:
-          patch.addAmount > 0
+          actualDelta > 0
             ? `Depósito em ${updated.name}`
             : `Resgate de ${updated.name}`,
         savingsGoalId: updated.id,
@@ -1163,10 +1166,12 @@ export async function updateSavingsGoal(
     .single();
   if (!existing) return null;
 
+  const prevAmount = Number(existing.current_amount);
   const nextAmount =
     typeof patch.addAmount === "number"
-      ? Math.max(0, Number(existing.current_amount) + patch.addAmount)
-      : Math.max(0, patch.currentAmount ?? Number(existing.current_amount));
+      ? Math.max(0, prevAmount + patch.addAmount)
+      : Math.max(0, patch.currentAmount ?? prevAmount);
+  const actualDelta = typeof patch.addAmount === "number" ? nextAmount - prevAmount : 0;
 
   const payload: Record<string, unknown> = { current_amount: nextAmount };
   if (patch.name !== undefined) payload.name = patch.name;
@@ -1194,14 +1199,14 @@ export async function updateSavingsGoal(
     createdAt: data.created_at,
   };
 
-  if (patch.recordTransaction && typeof patch.addAmount === "number" && patch.addAmount !== 0) {
+  if (patch.recordTransaction && typeof patch.addAmount === "number" && actualDelta !== 0) {
     await createTransaction(userId, {
       scope: updated.scope,
-      type: patch.addAmount > 0 ? "expense" : "income",
-      amount: Math.abs(patch.addAmount),
+      type: actualDelta > 0 ? "expense" : "income",
+      amount: Math.abs(actualDelta),
       category: "Metas",
       description:
-        patch.addAmount > 0
+        actualDelta > 0
           ? `Depósito em ${updated.name}`
           : `Resgate de ${updated.name}`,
       savingsGoalId: updated.id,

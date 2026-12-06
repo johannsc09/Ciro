@@ -1367,32 +1367,47 @@ export function NowDashboardView() {
                     </div>
                   ) : (
                     <>
-                      {financeStats.recent.map((t) => (
-                        <div
-                          key={t.id}
-                          className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-xs"
-                        >
-                          <div className="min-w-0">
-                            <div className="truncate font-medium text-[var(--ink-primary)]">
-                              {t.description}
-                            </div>
-                            <div className="text-[11px] text-[var(--ink-muted)]">
-                              {t.category} ·{" "}
-                              {new Date(t.occurredAt).toLocaleDateString("pt-BR")}
-                            </div>
-                          </div>
-                          <span
-                            className={`shrink-0 font-semibold tabular-nums ${
-                              t.type === "income"
-                                ? "text-[var(--sage-ink)]"
-                                : "text-[var(--clay-ink)]"
-                            }`}
+                      {financeStats.recent.map((t) => {
+                        const linkedGoal = t.savingsGoalId
+                          ? financeStats.goals.find((g) => g.id === t.savingsGoalId)
+                          : undefined;
+                        return (
+                          <div
+                            key={t.id}
+                            className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 text-xs"
                           >
-                            {t.type === "income" ? "+" : "-"}{" "}
-                            {formatBRL(t.amount)}
-                          </span>
-                        </div>
-                      ))}
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="truncate font-medium text-[var(--ink-primary)]">
+                                  {t.description}
+                                </span>
+                                {t.savingsGoalId && (
+                                  <span className="rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
+                                    {t.type === "expense"
+                                      ? "Depósito em meta"
+                                      : "Resgate de meta"}
+                                    {linkedGoal ? `: ${linkedGoal.name}` : ""}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-[var(--ink-muted)]">
+                                {t.category} ·{" "}
+                                {new Date(t.occurredAt).toLocaleDateString("pt-BR")}
+                              </div>
+                            </div>
+                            <span
+                              className={`shrink-0 font-semibold tabular-nums ${
+                                t.type === "income"
+                                  ? "text-[var(--sage-ink)]"
+                                  : "text-[var(--clay-ink)]"
+                              }`}
+                            >
+                              {t.type === "income" ? "+" : "-"}{" "}
+                              {formatBRL(t.amount)}
+                            </span>
+                          </div>
+                        );
+                      })}
                       <button
                         type="button"
                         onClick={() => openFinancesTab("tx")}

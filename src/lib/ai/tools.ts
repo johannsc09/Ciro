@@ -1168,13 +1168,19 @@ export async function executeTool(
             ? `- ${formatBRL(parsed.amount)}`
             : `Saldo ${formatBRL(updated.currentAmount)}`;
       return {
-        result: { ok: true, goal: updated },
+        result: {
+          ok: true,
+          goal: updated,
+          recordedTransaction: shouldRecordTx,
+        },
         actionCard: {
           id: crypto.randomUUID(),
           toolName: name,
           module: "finances",
           title: `Meta: ${updated.name}`,
-          subtitle: `Guardado: ${formatBRL(updated.currentAmount)} de ${formatBRL(updated.targetAmount)}`,
+          subtitle: shouldRecordTx
+            ? `Guardado: ${formatBRL(updated.currentAmount)} de ${formatBRL(updated.targetAmount)} • Registrado no saldo do mês`
+            : `Guardado: ${formatBRL(updated.currentAmount)} de ${formatBRL(updated.targetAmount)}`,
           badge: modeLabel,
           entityType: "savings_goal",
           entityId: updated.id,
@@ -1669,6 +1675,18 @@ export async function executeTool(
             amount: u.amount !== undefined ? Number(u.amount) : undefined,
             type: u.type === "income" || u.type === "expense" ? u.type : undefined,
             scope: u.scope === "personal" || u.scope === "business" ? u.scope : undefined,
+            subscriptionId:
+              u.subscriptionId === null
+                ? null
+                : typeof u.subscriptionId === "string"
+                  ? u.subscriptionId
+                  : undefined,
+            savingsGoalId:
+              u.savingsGoalId === null
+                ? null
+                : typeof u.savingsGoalId === "string"
+                  ? u.savingsGoalId
+                  : undefined,
             occurredAt: typeof u.occurredAt === "string" ? u.occurredAt : undefined,
           });
           return {
@@ -2865,11 +2883,21 @@ export async function executeTool(
         const expense = overview.transactions
           .filter((t) => t.type === "expense")
           .reduce((s, t) => s + t.amount, 0);
+        const savedInGoals = overview.transactions
+          .filter((t) => t.type === "expense" && Boolean(t.savingsGoalId))
+          .reduce((s, t) => s + t.amount, 0);
+        const withdrawnFromGoals = overview.transactions
+          .filter((t) => t.type === "income" && Boolean(t.savingsGoalId))
+          .reduce((s, t) => s + t.amount, 0);
+        const commonExpense = Math.max(0, expense - savedInGoals);
         summary.finances = {
           monthlyIncomePersonal: overview.profile.monthlyIncomePersonal,
           monthlyIncomeBusiness: overview.profile.monthlyIncomeBusiness,
           income,
           expense,
+          commonExpense,
+          savedInGoals,
+          withdrawnFromGoals,
           balance: income - expense,
           transactionsCount: overview.transactions.length,
           recentTransactions: overview.transactions.slice(0, 15),
