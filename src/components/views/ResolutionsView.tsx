@@ -180,6 +180,8 @@ type DragState =
       startY: number;
       items: Array<{ id: string; origX: number; origY: number }>;
       moved: boolean;
+      clickedNodeId: string;
+      wasMultiSelected: boolean;
     }
   | {
       mode: "resize";
@@ -347,6 +349,7 @@ export function ResolutionsView() {
     worldY: number;
   } | null>(null);
   const pinchingActiveRef = useRef(false);
+  const [isDraggingNode, setIsDraggingNode] = useState(false);
   const [returningNodeIds, setReturningNodeIds] = useState<string[]>([]);
   const [collidingNodeIds, setCollidingNodeIds] = useState<string[]>([]);
   const [collisionNotice, setCollisionNotice] = useState<string | null>(null);
@@ -431,6 +434,7 @@ export function ResolutionsView() {
       // Cancela qualquer arrasto/seleção de 1 dedo que tenha começado antes do 2º dedo encostar
       if (dragRef.current) {
         dragRef.current = null;
+        setIsDraggingNode(false);
         setMarquee(null);
         setLiveOverrides({});
       }
@@ -1162,9 +1166,46 @@ export function ResolutionsView() {
         const j = await res.json().catch(() => ({}));
         throw new Error(j.error || "Erro ao desenhar rota no mapa");
       }
+      const created = (await res.json().catch(() => ({}))) as {
+        nodes?: Array<{ x: number; y: number; width: number; height: number }>;
+      };
+      const parentForFrame = routePreview.parentNode;
       setRoutePreview(null);
+      setSelectedNodeIds([]);
       notify(`${approved.length} passos desenhados no mapa pelo Ciro!`);
       await refresh();
+
+      const canvasEl = canvasRef.current;
+      const cluster = [parentForFrame, ...(created.nodes ?? [])];
+      if (canvasEl && cluster.length > 1) {
+        const rect = canvasEl.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          const minX = Math.min(...cluster.map((n) => n.x));
+          const minY = Math.min(...cluster.map((n) => n.y));
+          const maxX = Math.max(...cluster.map((n) => n.x + n.width));
+          const maxY = Math.max(...cluster.map((n) => n.y + n.height));
+          const boxW = Math.max(1, maxX - minX);
+          const boxH = Math.max(1, maxY - minY);
+          const pad = 36;
+          const fitZoom = Math.min(
+            0.95,
+            Math.max(
+              0.35,
+              Math.min(
+                (rect.width - pad * 2) / boxW,
+                (rect.height - pad * 2) / boxH
+              )
+            )
+          );
+          const cx = (minX + maxX) / 2;
+          const cy = (minY + maxY) / 2;
+          setZoom(Number(fitZoom.toFixed(2)));
+          setPan({
+            x: Math.round(rect.width / 2 - cx * fitZoom),
+            y: Math.round(rect.height / 2 - cy * fitZoom),
+          });
+        }
+      }
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : "Erro ao criar passos da rota"
@@ -1308,14 +1349,9 @@ export function ResolutionsView() {
     }
 
     // Se o balão já faz parte da seleção múltipla, arrasta todos juntos
-    const dragGroup =
-      selectedSet.has(node.id) && selectedNodes.length > 1
-        ? selectedNodes
-        : [node];
-
-    if (!selectedSet.has(node.id) || selectedNodes.length <= 1) {
-      setSelectedNodeIds([node.id]);
-    }
+    const wasMultiSelected =
+      selectedSet.has(node.id) && selectedNodes.length > 1;
+    const dragGroup = wasMultiSelected ? selectedNodes : [node];
 
     if (returnTimerRef.current) {
       clearTimeout(returnTimerRef.current);
@@ -1336,6 +1372,8 @@ export function ResolutionsView() {
         origY: n.y,
       })),
       moved: false,
+      clickedNodeId: node.id,
+      wasMultiSelected,
     };
   };
 
@@ -1353,10 +1391,6 @@ export function ResolutionsView() {
         ? selectedNodes
         : [node];
 
-    if (!selectedSet.has(node.id) || selectedNodes.length <= 1) {
-      setSelectedNodeIds([node.id]);
-    }
-
     if (returnTimerRef.current) {
       clearTimeout(returnTimerRef.current);
       returnTimerRef.current = null;
@@ -1365,6 +1399,7 @@ export function ResolutionsView() {
       setReturningNodeIds([]);
     }
 
+    setIsDraggingNode(true);
     e.currentTarget.setPointerCapture(e.pointerId);
     dragRef.current = {
       mode: "resize",
@@ -1417,9 +1452,21 @@ export function ResolutionsView() {
       }
       setSelectedNodeIds(Array.from(hitIds));
     } else if (drag.mode === "move") {
+      const screenDist = Math.hypot(
+        e.clientX - drag.startX,
+        e.clientY - drag.startY
+      );
+      if (!drag.moved) {
+        if (screenDist <= 5) return;
+        drag.moved = true;
+        setIsDraggingNode(true);
+        if (!drag.wasMultiSelected) {
+          setSelectedNodeIds([]);
+        }
+      }
+
       const dx = (e.clientX - drag.startX) / zoom;
       const dy = (e.clientY - drag.startY) / zoom;
-      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) drag.moved = true;
 
       const movingIds = new Set(drag.items.map((item) => item.id));
       const stationaryRects = boardNodes
@@ -1474,9 +1521,11 @@ export function ResolutionsView() {
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e?: React.PointerEvent) => {
+    const isCancelled = e?.type === "pointercancel";
     const drag = dragRef.current;
     dragRef.current = null;
+    setIsDraggingNode(false);
     if (!drag) return;
 
     if (drag.mode === "marquee") {
@@ -1565,6 +1614,9 @@ export function ResolutionsView() {
       }
     } else if (drag.mode === "move") {
       setCollidingNodeIds([]);
+      if (!isCancelled) {
+        setSelectedNodeIds([drag.clickedNodeId]);
+      }
     } else if (drag.mode === "resize") {
       const updates: Array<{ id: string; patch: Partial<ResolutionNode> }> = [];
       for (const item of drag.items) {
@@ -2729,7 +2781,7 @@ export function ResolutionsView() {
           </div>
 
           {/* Right Inspector Drawer for Single Selected Node */}
-          {selectedNode && (
+          {selectedNode && !isDraggingNode && (
             <aside className="flex w-80 shrink-0 flex-col gap-3.5 overflow-y-auto border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
               <div className="flex items-center justify-between">
                 <span className="font-editorial text-base font-medium text-[var(--ink-primary)]">

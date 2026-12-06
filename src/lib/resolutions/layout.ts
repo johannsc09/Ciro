@@ -5,7 +5,6 @@ export interface LayoutRect {
   height: number;
 }
 
-const MIN_COORD = 48;
 export const DEFAULT_CARD_GAP = 44;
 
 export function normalizeNodeRect(node: {
@@ -63,6 +62,7 @@ export function hasCollision(
 /**
  * Encontra a posição livre mais próxima de (preferredX, preferredY)
  * sem sobrepor nenhum retângulo em `occupied`, mantendo folga `gap`.
+ * Aceita coordenadas negativas para manter cards ao redor da meta principal.
  */
 export function findNearestFreeSpot(
   preferredX: number,
@@ -72,8 +72,8 @@ export function findNearestFreeSpot(
   occupied: LayoutRect[],
   gap: number = DEFAULT_CARD_GAP
 ): { x: number; y: number } {
-  const baseX = Math.max(MIN_COORD, Math.round(preferredX));
-  const baseY = Math.max(MIN_COORD, Math.round(preferredY));
+  const baseX = Math.round(preferredX);
+  const baseY = Math.round(preferredY);
 
   const initial: LayoutRect = { x: baseX, y: baseY, width, height };
   if (!hasCollision(initial, occupied, gap)) {
@@ -92,8 +92,8 @@ export function findNearestFreeSpot(
     for (let dx = -ring; dx <= ring; dx += 1) {
       for (let dy = -ring; dy <= ring; dy += 1) {
         if (Math.abs(dx) !== ring && Math.abs(dy) !== ring) continue;
-        const cx = Math.max(MIN_COORD, baseX + dx * stepX);
-        const cy = Math.max(MIN_COORD, baseY + dy * stepY);
+        const cx = baseX + dx * stepX;
+        const cy = baseY + dy * stepY;
         const cand: LayoutRect = { x: cx, y: cy, width, height };
         if (!hasCollision(cand, occupied, gap)) {
           const distSq = (cx - baseX) ** 2 + (cy - baseY) ** 2;
@@ -111,17 +111,17 @@ export function findNearestFreeSpot(
     }
   }
 
-  // Fallback seguro bem abaixo de todos os cards existentes
+  // Fallback seguro abaixo de todos os cards existentes
   const maxBottom = occupied.reduce(
     (max, r) => Math.max(max, r.y + r.height),
-    MIN_COORD
+    baseY
   );
   return { x: baseX, y: Math.round(maxBottom + gap) };
 }
 
 /**
- * Calcula posições livres de colisão para uma rota gerada pela IA
- * (em sequência ou em estrela), respeitando TODOS os cards já existentes no quadro.
+ * Calcula posições livres de colisão ao redor da meta principal,
+ * mantendo as sub-metas próximas e equilibradas sem sobrepor cards existentes.
  */
 export function computeAiRoutePositions(opts: {
   parent: LayoutRect;
@@ -136,67 +136,100 @@ export function computeAiRoutePositions(opts: {
   const subH = opts.subHeight ?? 156;
   const gap = opts.gap ?? DEFAULT_CARD_GAP;
 
-  const occupied: LayoutRect[] = opts.existingNodes.map(normalizeNodeRect);
   const parentRect = normalizeNodeRect(opts.parent);
+  const occupied: LayoutRect[] = [
+    ...opts.existingNodes.map(normalizeNodeRect),
+    parentRect,
+  ];
+
+  const effSubW = Math.max(subW, 240);
+  const effSubH = Math.max(subH, 160);
+
+  const pcx = parentRect.x + parentRect.width / 2;
+  const pcy = parentRect.y + parentRect.height / 2;
+
+  const rx = Math.round(parentRect.width / 2 + effSubW / 2 + gap + 20);
+  const ry = Math.round(parentRect.height / 2 + effSubH / 2 + gap + 16);
+  const halfX = Math.round((effSubW + gap + 12) / 2);
+  const halfY = Math.round((effSubH + gap + 12) / 2);
+
+  // Offsets relativos ao centro da meta principal, ordenados em órbita contínua
+  // para que conexões em cadeia ou estrela fluam ao redor dela sem cruzar.
+  let offsets: Array<{ dx: number; dy: number }> = [];
+
+  if (opts.count <= 1) {
+    offsets = [{ dx: 0, dy: ry }];
+  } else if (opts.count === 2) {
+    offsets = [
+      { dx: -halfX, dy: ry },
+      { dx: halfX, dy: ry },
+    ];
+  } else if (opts.count === 3) {
+    offsets = [
+      { dx: -rx, dy: 0 },
+      { dx: 0, dy: ry },
+      { dx: rx, dy: 0 },
+    ];
+  } else if (opts.count === 4) {
+    offsets = [
+      { dx: -rx, dy: 0 },
+      { dx: -halfX, dy: ry },
+      { dx: halfX, dy: ry },
+      { dx: rx, dy: 0 },
+    ];
+  } else if (opts.count === 5) {
+    offsets = [
+      { dx: -rx, dy: -halfY },
+      { dx: -rx, dy: halfY },
+      { dx: 0, dy: ry },
+      { dx: rx, dy: halfY },
+      { dx: rx, dy: -halfY },
+    ];
+  } else if (opts.count === 6) {
+    offsets = [
+      { dx: 0, dy: -ry },
+      { dx: -rx, dy: -halfY },
+      { dx: -rx, dy: halfY },
+      { dx: 0, dy: ry },
+      { dx: rx, dy: halfY },
+      { dx: rx, dy: -halfY },
+    ];
+  } else {
+    const ringRx = Math.max(
+      rx,
+      Math.round(((opts.count * (effSubW + gap)) / (2 * Math.PI)) * 0.85)
+    );
+    const ringRy = Math.max(
+      ry,
+      Math.round(((opts.count * (effSubH + gap)) / (2 * Math.PI)) * 0.85)
+    );
+    const startAngle = -Math.PI / 2;
+    for (let i = 0; i < opts.count; i += 1) {
+      const angle = startAngle - (i / opts.count) * Math.PI * 2;
+      offsets.push({
+        dx: Math.round(Math.cos(angle) * ringRx),
+        dy: Math.round(Math.sin(angle) * ringRy),
+      });
+    }
+  }
 
   const results: Array<{ x: number; y: number; width: number; height: number }> =
     [];
 
-  if (opts.layout === "chain") {
-    const colStep = subW + gap + 24;
-    const totalLeftNeeded = opts.count * colStep + MIN_COORD;
-    const fitsOnLeft = parentRect.x >= totalLeftNeeded;
+  for (let i = 0; i < opts.count; i += 1) {
+    const offset = offsets[i] ?? { dx: 0, dy: ry };
+    const prefX = pcx + offset.dx - subW / 2;
+    const prefY = pcy + offset.dy - subH / 2;
 
-    for (let i = 0; i < opts.count; i += 1) {
-      let prefX: number;
-      let prefY: number;
-
-      if (fitsOnLeft) {
-        const colsFromTarget = opts.count - i;
-        prefX = parentRect.x - colsFromTarget * colStep;
-        prefY = Math.max(MIN_COORD, parentRect.y + (i % 2 === 0 ? -24 : 24));
-      } else {
-        // Sem espaço suficiente à esquerda: distribui abaixo em fila limpa da esquerda para a direita
-        prefX = Math.max(MIN_COORD, parentRect.x + i * colStep);
-        prefY = parentRect.y + parentRect.height + gap + 36;
-      }
-
-      const spot = findNearestFreeSpot(prefX, prefY, subW, subH, occupied, gap);
-      const placed: LayoutRect = {
-        x: spot.x,
-        y: spot.y,
-        width: subW,
-        height: subH,
-      };
-      occupied.push(placed);
-      results.push(placed);
-    }
-  } else {
-    // Layout em estrela: coluna espaçada à esquerda (ou à direita se não houver espaço à esquerda)
-    const rowStep = subH + gap + 12;
-    const totalHeight = (opts.count - 1) * rowStep + subH;
-    const fitsOnLeft = parentRect.x >= subW + gap + 64;
-    const colX = fitsOnLeft
-      ? parentRect.x - subW - gap - 44
-      : parentRect.x + parentRect.width + gap + 44;
-    const startY = Math.max(
-      MIN_COORD,
-      Math.round(parentRect.y + parentRect.height / 2 - totalHeight / 2)
-    );
-
-    for (let i = 0; i < opts.count; i += 1) {
-      const prefX = colX;
-      const prefY = startY + i * rowStep;
-      const spot = findNearestFreeSpot(prefX, prefY, subW, subH, occupied, gap);
-      const placed: LayoutRect = {
-        x: spot.x,
-        y: spot.y,
-        width: subW,
-        height: subH,
-      };
-      occupied.push(placed);
-      results.push(placed);
-    }
+    const spot = findNearestFreeSpot(prefX, prefY, subW, subH, occupied, gap);
+    const placed: LayoutRect = {
+      x: spot.x,
+      y: spot.y,
+      width: subW,
+      height: subH,
+    };
+    occupied.push(normalizeNodeRect(placed));
+    results.push(placed);
   }
 
   return results;
