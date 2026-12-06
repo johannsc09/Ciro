@@ -1,11 +1,12 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Calendar,
   CheckCircle2,
   Circle,
   Columns3,
+  GripVertical,
   List,
   Plus,
   Trash2,
@@ -34,6 +35,17 @@ export function TasksView() {
   const [title, setTitle] = useState("");
   const [priority, setPriority] = useState<TaskPriority>("medium");
   const [dueDate, setDueDate] = useState("");
+  const [isDesktopPointer, setIsDesktopPointer] = useState(false);
+  const [draggedTaskId, setDraggedTaskId] = useState<string | null>(null);
+  const [dragOverCol, setDragOverCol] = useState<TaskStatus | null>(null);
+
+  useEffect(() => {
+    const mq = window.matchMedia("(pointer: fine) and (min-width: 768px)");
+    const sync = () => setIsDesktopPointer(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
 
   const tasks = data?.tasks ?? [];
 
@@ -324,10 +336,50 @@ export function TasksView() {
               ] as const
             ).map(([colStatus, colLabel]) => {
               const colTasks = tasks.filter((t) => t.status === colStatus);
+              const draggedTask = draggedTaskId
+                ? tasks.find((t) => t.id === draggedTaskId)
+                : null;
+              const isDropTarget =
+                isDesktopPointer &&
+                dragOverCol === colStatus &&
+                Boolean(draggedTask) &&
+                draggedTask?.status !== colStatus;
+
               return (
                 <div
                   key={colStatus}
-                  className="flex flex-col gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4"
+                  onDragOver={(e) => {
+                    if (!isDesktopPointer || !draggedTaskId) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    if (dragOverCol !== colStatus) {
+                      setDragOverCol(colStatus);
+                    }
+                  }}
+                  onDragLeave={(e) => {
+                    if (!isDesktopPointer) return;
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                      setDragOverCol((prev) => (prev === colStatus ? null : prev));
+                    }
+                  }}
+                  onDrop={(e) => {
+                    if (!isDesktopPointer) return;
+                    e.preventDefault();
+                    const id =
+                      draggedTaskId || e.dataTransfer.getData("text/plain");
+                    setDraggedTaskId(null);
+                    setDragOverCol(null);
+                    if (!id) return;
+                    const task = tasks.find((t) => t.id === id);
+                    if (task && task.status !== colStatus) {
+                      setStatus(id, colStatus);
+                    }
+                  }}
+                  className={`flex min-w-0 flex-col gap-3 rounded-2xl border p-4 transition-colors ${
+                    isDropTarget
+                      ? "border-[var(--accent)] bg-[var(--accent-soft)]/25"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                  }`}
                 >
                   <div className="flex items-center justify-between px-1">
                     <span className="font-editorial text-base font-medium text-[var(--ink-primary)]">
@@ -337,65 +389,104 @@ export function TasksView() {
                       {colTasks.length}
                     </span>
                   </div>
-                  <div className="space-y-2.5">
+                  <div className="min-h-[84px] flex-1 space-y-2.5">
                     {colTasks.length === 0 ? (
-                      <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 text-center text-xs text-[var(--ink-muted)]">
-                        Vazio
+                      <div
+                        className={`rounded-xl border border-dashed p-4 text-center text-xs transition-colors ${
+                          isDropTarget
+                            ? "border-[var(--accent)] bg-[var(--accent-soft)]/35 font-medium text-[var(--accent)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--ink-muted)]"
+                        }`}
+                      >
+                        {isDropTarget ? `Soltar em ${colLabel}` : "Vazio"}
                       </div>
                     ) : (
-                      colTasks.map((t) => (
-                        <div
-                          key={t.id}
-                          className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5"
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <span className="text-sm font-semibold text-[var(--ink-primary)]">
-                              {t.title}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => removeTask(t.id)}
-                              aria-label={`Excluir tarefa ${t.title}`}
-                              className="rounded p-1 text-[var(--ink-secondary)] hover:text-[var(--clay-ink)]"
+                      <>
+                        {colTasks.map((t) => {
+                          const isDragging = draggedTaskId === t.id;
+                          return (
+                            <div
+                              key={t.id}
+                              draggable={isDesktopPointer}
+                              onDragStart={(e) => {
+                                if (!isDesktopPointer) return;
+                                setDraggedTaskId(t.id);
+                                e.dataTransfer.effectAllowed = "move";
+                                e.dataTransfer.setData("text/plain", t.id);
+                              }}
+                              onDragEnd={() => {
+                                setDraggedTaskId(null);
+                                setDragOverCol(null);
+                              }}
+                              className={`w-full min-w-0 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 transition ${
+                                isDesktopPointer
+                                  ? "cursor-grab select-none hover:border-[var(--border-strong)] active:cursor-grabbing"
+                                  : ""
+                              } ${isDragging ? "scale-[0.98] opacity-45" : ""}`}
                             >
-                              <Trash2
-                                aria-hidden={true}
-                                className="h-3.5 w-3.5"
-                              />
-                            </button>
-                          </div>
-                          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                            <span
-                              className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${PRIORITY_BADGE[t.priority]}`}
-                            >
-                              {PRIORITY_LABEL[t.priority]}
-                            </span>
-                            {t.dueDate && (
-                              <span className="text-xs tabular-nums text-[var(--ink-secondary)]">
-                                {t.dueDate}
-                              </span>
-                            )}
-                          </div>
-                          <div className="mt-3 flex flex-wrap gap-1.5">
-                            {(["todo", "in_progress", "done"] as const)
-                              .filter((s) => s !== colStatus)
-                              .map((next) => (
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex min-w-0 items-start gap-1.5">
+                                  {isDesktopPointer && (
+                                    <GripVertical
+                                      aria-hidden={true}
+                                      className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ink-muted)]"
+                                    />
+                                  )}
+                                  <span className="break-words text-sm font-semibold text-[var(--ink-primary)] [overflow-wrap:anywhere]">
+                                    {t.title}
+                                  </span>
+                                </div>
                                 <button
-                                  key={next}
                                   type="button"
-                                  onClick={() => setStatus(t.id, next)}
-                                  className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                                  onClick={() => removeTask(t.id)}
+                                  aria-label={`Excluir tarefa ${t.title}`}
+                                  className="shrink-0 rounded p-1 text-[var(--ink-secondary)] hover:text-[var(--clay-ink)]"
                                 >
-                                  {next === "todo"
-                                    ? "Mover p/ A fazer"
-                                    : next === "in_progress"
-                                      ? "Em andamento"
-                                      : "Concluir"}
+                                  <Trash2
+                                    aria-hidden={true}
+                                    className="h-3.5 w-3.5"
+                                  />
                                 </button>
-                              ))}
+                              </div>
+                              <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                                <span
+                                  className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${PRIORITY_BADGE[t.priority]}`}
+                                >
+                                  {PRIORITY_LABEL[t.priority]}
+                                </span>
+                                {t.dueDate && (
+                                  <span className="text-xs tabular-nums text-[var(--ink-secondary)]">
+                                    {t.dueDate}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-3 flex flex-wrap gap-1.5">
+                                {(["todo", "in_progress", "done"] as const)
+                                  .filter((s) => s !== colStatus)
+                                  .map((next) => (
+                                    <button
+                                      key={next}
+                                      type="button"
+                                      onClick={() => setStatus(t.id, next)}
+                                      className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                                    >
+                                      {next === "todo"
+                                        ? "Mover p/ A fazer"
+                                        : next === "in_progress"
+                                          ? "Em andamento"
+                                          : "Concluir"}
+                                    </button>
+                                  ))}
+                              </div>
+                            </div>
+                          );
+                        })}
+                        {isDropTarget && (
+                          <div className="rounded-xl border border-dashed border-[var(--accent)] bg-[var(--accent-soft)]/35 p-3 text-center text-xs font-medium text-[var(--accent)]">
+                            Soltar em {colLabel}
                           </div>
-                        </div>
-                      ))
+                        )}
+                      </>
                     )}
                   </div>
                 </div>
