@@ -634,7 +634,7 @@ const TOOL_SPECS: ToolSpec[] = [
   {
     name: "update_profile_preferences",
     description:
-      "Atualiza preferências do usuário: nome preferido, tom de voz do Ciro (direto/equilibrado/acolhedor), Memória Pessoal do Ciro (acrescentar ou substituir) e metas diárias de dieta (calorias, proteína, carboidratos, gordura).",
+      "Atualiza preferências do usuário: nome preferido, tom de voz do Ciro (direto/equilibrado/acolhedor), Memória Pessoal do Ciro (acrescentar ou substituir), metas diárias de dieta (calorias, proteína, carboidratos, gordura) e módulos em foco exibidos na aba Agora e na barra superior.",
     parameters: {
       type: "object",
       properties: {
@@ -656,6 +656,24 @@ const TOOL_SPECS: ToolSpec[] = [
         daily_protein_goal: { type: "number", description: "Meta diária de proteína (g)." },
         daily_carbs_goal: { type: "number", description: "Meta diária de carboidratos (g)." },
         daily_fat_goal: { type: "number", description: "Meta diária de gorduras (g)." },
+        focus_modules: {
+          type: "array",
+          items: {
+            type: "string",
+            enum: [
+              "finances",
+              "tasks",
+              "reminders",
+              "habits",
+              "resolutions",
+              "diet",
+              "journal",
+              "rewards",
+            ],
+          },
+          description:
+            "Lista de módulos em foco exibidos na aba Agora e em destaque na navegação superior.",
+        },
       },
       required: [],
     },
@@ -1007,6 +1025,20 @@ const updateProfilePreferencesSchema = z.object({
   daily_protein_goal: z.coerce.number().positive().optional(),
   daily_carbs_goal: z.coerce.number().positive().optional(),
   daily_fat_goal: z.coerce.number().positive().optional(),
+  focus_modules: z
+    .array(
+      z.enum([
+        "finances",
+        "tasks",
+        "reminders",
+        "habits",
+        "resolutions",
+        "diet",
+        "journal",
+        "rewards",
+      ])
+    )
+    .optional(),
 });
 
 export interface ToolExecutionContext {
@@ -3126,13 +3158,19 @@ export async function executeTool(
         dailyProteinGoal: parsed.daily_protein_goal,
         dailyCarbsGoal: parsed.daily_carbs_goal,
         dailyFatGoal: parsed.daily_fat_goal,
+        focusModules: parsed.focus_modules
+          ? Array.from(new Set(parsed.focus_modules))
+          : undefined,
+        onboardingCompleted: parsed.focus_modules ? true : undefined,
       });
+      invalidateOverviewCache();
 
       const isDietChange =
         parsed.daily_calorie_goal !== undefined ||
         parsed.daily_protein_goal !== undefined ||
         parsed.daily_carbs_goal !== undefined ||
         parsed.daily_fat_goal !== undefined;
+      const isFocusChange = parsed.focus_modules !== undefined;
 
       return {
         result: { ok: true, profile: updated },
@@ -3142,11 +3180,19 @@ export async function executeTool(
           module: isDietChange ? "diet" : "journal",
           title: isDietChange
             ? "Metas da dieta atualizadas"
-            : "Preferências do Ciro salvas",
+            : isFocusChange
+              ? "Focos da aba Agora atualizados"
+              : "Preferências do Ciro salvas",
           subtitle: isDietChange
             ? `${updated.dailyCalorieGoal} kcal • P:${updated.dailyProteinGoal}g C:${updated.dailyCarbsGoal}g G:${updated.dailyFatGoal}g`
-            : `Nome: ${updated.displayName} • Tom: ${updated.aiTone ?? "equilibrado"}`,
-          badge: isDietChange ? `${updated.dailyCalorieGoal} kcal` : "Memória",
+            : isFocusChange
+              ? `${(updated.focusModules ?? []).length} módulos em destaque`
+              : `Nome: ${updated.displayName} • Tom: ${updated.aiTone ?? "equilibrado"}`,
+          badge: isDietChange
+            ? `${updated.dailyCalorieGoal} kcal`
+            : isFocusChange
+              ? "Focos"
+              : "Memória",
           entityType: "overview",
         },
       };
@@ -3182,6 +3228,7 @@ export async function executeTool(
           dailyProteinGoal: overview.profile.dailyProteinGoal,
           dailyCarbsGoal: overview.profile.dailyCarbsGoal,
           dailyFatGoal: overview.profile.dailyFatGoal,
+          focusModules: overview.profile.focusModules ?? null,
         };
         summary.latestWeeklySummary = overview.weeklySummaries[0]
           ? {
