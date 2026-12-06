@@ -1487,11 +1487,24 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
       switch (target.type) {
         case "transaction": {
           const t = target.item;
-          setData((prev) =>
-            prev
-              ? { ...prev, transactions: prev.transactions.filter((x) => x.id !== id) }
-              : prev
-          );
+          setData((prev) => {
+            if (!prev) return prev;
+            const nextGoals = t.savingsGoalId
+              ? prev.savingsGoals.map((g) => {
+                  if (g.id !== t.savingsGoalId) return g;
+                  const delta = t.type === "expense" ? -t.amount : t.amount;
+                  return {
+                    ...g,
+                    currentAmount: Math.max(0, g.currentAmount + delta),
+                  };
+                })
+              : prev.savingsGoals;
+            return {
+              ...prev,
+              transactions: prev.transactions.filter((x) => x.id !== id),
+              savingsGoals: nextGoals,
+            };
+          });
           setUndoToast({
             id: toastId,
             label: `Lançamento excluído: ${t.description}`,
@@ -1505,6 +1518,8 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
                   amount: t.amount,
                   category: t.category,
                   description: t.description,
+                  subscriptionId: t.subscriptionId ?? null,
+                  savingsGoalId: t.savingsGoalId ?? null,
                   occurredAt: t.occurredAt,
                 }),
               });

@@ -96,6 +96,11 @@ const TOOL_SPECS: ToolSpec[] = [
           description:
             "Opcional: nome da estimativa mensal ou conta mensal à qual este gasto pertence (ex: 'Moto', 'Mercado'), para abater do orçamento mensal.",
         },
+        savings_goal_name: {
+          type: "string",
+          description:
+            "Opcional: nome da meta de economia vinculada a este lançamento ('expense' para depósito na meta, 'income' para resgate da meta).",
+        },
         occurred_at: { type: "string", description: "Data/hora ISO-8601 opcional." },
       },
       required: ["type", "amount", "category", "description"],
@@ -130,6 +135,11 @@ const TOOL_SPECS: ToolSpec[] = [
           description: "'add' para somar ao saldo, 'subtract' para retirar e 'set' para definir o saldo exato.",
         },
         amount: { type: "number", description: "Valor em reais (número >= 0)." },
+        record_transaction: {
+          type: "boolean",
+          description:
+            "Para 'add' e 'subtract': se true (padrão), também registra o depósito/resgate no extrato do mês. Use false apenas se o usuário pedir só ajuste de saldo sem lançar no mês.",
+        },
       },
       required: ["goal_name", "mode", "amount"],
     },
@@ -739,6 +749,7 @@ const addTxSchema = z.object({
   category: z.string().default("Outros"),
   description: z.string().min(1),
   monthly_bill_name: z.string().optional(),
+  savings_goal_name: z.string().optional(),
   occurred_at: z.string().optional(),
 });
 
@@ -754,6 +765,7 @@ const updateSavingsGoalBalanceSchema = z.object({
   goal_name: z.string().min(1),
   mode: z.enum(["add", "subtract", "set"]),
   amount: z.coerce.number().nonnegative(),
+  record_transaction: z.boolean().optional(),
 });
 
 const subscriptionSchema = z.object({
@@ -1012,7 +1024,26 @@ export async function executeTool(
       const parsed = addTxSchema.parse(rawArgs);
       let linkedSubId: string | null = null;
       let linkedSubName: string | null = null;
-      if (parsed.type === "expense" && parsed.monthly_bill_name?.trim()) {
+      let linkedGoalId: string | null = null;
+      let linkedGoalName: string | null = null;
+
+      if (parsed.savings_goal_name?.trim()) {
+        const overview = await getOverview(userId, {
+          storageMode: "local",
+          aiMode: "demo",
+          authenticated: true,
+        });
+        const needle = parsed.savings_goal_name.trim().toLowerCase();
+        const match = overview.savingsGoals.find(
+          (g) =>
+            g.name.toLowerCase().includes(needle) ||
+            needle.includes(g.name.toLowerCase())
+        );
+        if (match) {
+          linkedGoalId = match.id;
+          linkedGoalName = match.name;
+        }
+      } else if (parsed.type === "expense" && parsed.monthly_bill_name?.trim()) {
         const overview = await getOverview(userId, {
           storageMode: "local",
           aiMode: "demo",
@@ -1035,22 +1066,37 @@ export async function executeTool(
         scope: parsed.scope,
         type: parsed.type,
         amount: parsed.amount,
-        category: parsed.category,
+        category: linkedGoalId ? "Metas" : parsed.category,
         description: parsed.description,
-        subscriptionId: linkedSubId,
+        subscriptionId: linkedGoalId ? null : linkedSubId,
+        savingsGoalId: linkedGoalId,
         occurredAt: parsed.occurred_at,
       });
       const sign = tx.type === "income" ? "+" : "-";
+      const titlePrefix = linkedGoalId
+        ? tx.type === "expense"
+          ? "Depósito em meta"
+          : "Resgate de meta"
+        : tx.type === "income"
+          ? "Receita"
+          : "Despesa";
       return {
-        result: { ok: true, transaction: tx, linkedMonthlyBill: linkedSubName },
+        result: {
+          ok: true,
+          transaction: tx,
+          linkedMonthlyBill: linkedSubName,
+          linkedSavingsGoal: linkedGoalName,
+        },
         actionCard: {
           id: crypto.randomUUID(),
           toolName: name,
           module: "finances",
-          title: `${tx.type === "income" ? "Receita" : "Despesa"}: ${tx.description}`,
-          subtitle: linkedSubName
-            ? `${tx.category} • Conta: ${linkedSubName}`
-            : `${tx.category} • ${tx.scope === "business" ? "Negócio" : "Pessoal"}`,
+          title: `${titlePrefix}: ${tx.description}`,
+          subtitle: linkedGoalName
+            ? `Meta: ${linkedGoalName}`
+            : linkedSubName
+              ? `${tx.category} • Conta: ${linkedSubName}`
+              : `${tx.category} • ${tx.scope === "business" ? "Negócio" : "Pessoal"}`,
           badge: `${sign} ${formatBRL(tx.amount)}`,
           entityType: "transaction",
           entityId: tx.id,
@@ -1102,10 +1148,15 @@ export async function executeTool(
           },
         };
       }
+      const shouldRecordTx =
+        parsed.mode === "set" ? false : (parsed.record_transaction ?? true);
       const patch =
         parsed.mode === "set"
           ? { currentAmount: parsed.amount }
-          : { addAmount: parsed.mode === "add" ? parsed.amount : -parsed.amount };
+          : {
+              addAmount: parsed.mode === "add" ? parsed.amount : -parsed.amount,
+              recordTransaction: shouldRecordTx,
+            };
       const updated = await updateSavingsGoal(userId, target.id, patch);
       if (!updated) {
         return { result: { ok: false, error: "Não foi possível atualizar a meta." } };

@@ -102,24 +102,27 @@ export function FinancesView() {
   const [savingIncome, setSavingIncome] = useState(false);
 
   // Lançamentos: criar (expansível) e editar (modal isolado)
+  type TxFormKind = "expense" | "income" | "goal_deposit" | "goal_withdraw";
   const [createTxOpen, setCreateTxOpen] = useState(false);
-  const [txType, setTxType] = useState<TransactionType>("expense");
+  const [txKind, setTxKind] = useState<TxFormKind>("expense");
   const [txScope, setTxScope] = useState<FinanceScope>("personal");
   const [txAmount, setTxAmount] = useState("");
   const [txCategory, setTxCategory] = useState("Alimentação");
   const [txDesc, setTxDesc] = useState("");
   const [txSubscriptionId, setTxSubscriptionId] = useState("");
+  const [txSavingsGoalId, setTxSavingsGoalId] = useState("");
   const [txDate, setTxDate] = useState(todayDateKey);
   const [txSearch, setTxSearch] = useState("");
   const [txTypeFilter, setTxTypeFilter] = useState<"all" | TransactionType>("all");
 
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
-  const [editTxType, setEditTxType] = useState<TransactionType>("expense");
+  const [editTxKind, setEditTxKind] = useState<TxFormKind>("expense");
   const [editTxScope, setEditTxScope] = useState<FinanceScope>("personal");
   const [editTxAmount, setEditTxAmount] = useState("");
   const [editTxCategory, setEditTxCategory] = useState("Alimentação");
   const [editTxDesc, setEditTxDesc] = useState("");
   const [editTxSubscriptionId, setEditTxSubscriptionId] = useState("");
+  const [editTxSavingsGoalId, setEditTxSavingsGoalId] = useState("");
   const [editTxDate, setEditTxDate] = useState(todayDateKey);
   const [savingEditTx, setSavingEditTx] = useState(false);
 
@@ -161,6 +164,7 @@ export function FinancesView() {
   const [editGoalDeadline, setEditGoalDeadline] = useState("");
   const [editGoalScope, setEditGoalScope] = useState<FinanceScope>("personal");
   const [savingEditGoal, setSavingEditGoal] = useState(false);
+  const [goalRecordTx, setGoalRecordTx] = useState<Record<string, boolean>>({});
 
   const handleGoalBalanceAction = async (
     goal: SavingsGoal,
@@ -187,10 +191,14 @@ export function FinancesView() {
     });
 
     try {
+      const shouldRecordTx = goalRecordTx[goal.id] ?? true;
       const payload =
         mode === "set"
           ? { currentAmount: parsed }
-          : { addAmount: mode === "add" ? parsed : -parsed };
+          : {
+              addAmount: mode === "add" ? parsed : -parsed,
+              recordTransaction: shouldRecordTx,
+            };
       const res = await fetch(`/api/goals/${goal.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -359,8 +367,17 @@ export function FinancesView() {
           : 0;
     const periodCards = periodMode === "monthly" ? cardsMonthTotal : 0;
 
+    const goalsById = new Map((data?.savingsGoals ?? []).map((g) => [g.id, g]));
+    const txGoalDeposit = periodTransactions
+      .filter((t) => t.type === "expense" && Boolean(t.savingsGoalId))
+      .reduce((s, t) => s + t.amount, 0);
+    const txGoalWithdraw = periodTransactions
+      .filter((t) => t.type === "income" && Boolean(t.savingsGoalId))
+      .reduce((s, t) => s + t.amount, 0);
+    const txExpenseCommon = Math.max(0, txExpense - txGoalDeposit);
+
     const totalInflow = txIncome + periodFixedIncome;
-    // No modo mensal: lançamentos avulsos + max(planejado, gasto) das contas/estimativas + cartões (sem contar em dobro!)
+    // No modo mensal: lançamentos avulsos (inclui depósitos em metas) + max(planejado, gasto) das contas/estimativas + cartões (sem contar em dobro!)
     const totalOutflow =
       periodMode === "monthly"
         ? unlinkedPeriodExpense + billsMonthlyEffective + periodCards
@@ -372,6 +389,10 @@ export function FinancesView() {
     return {
       txIncome,
       txExpense,
+      txExpenseCommon,
+      txGoalDeposit,
+      txGoalWithdraw,
+      goalsById,
       unlinkedPeriodExpense,
       billsMonthlyTotal,
       billsMonthlyEffective,
@@ -389,6 +410,7 @@ export function FinancesView() {
     };
   }, [
     data?.subscriptions,
+    data?.savingsGoals,
     periodTransactions,
     scopedTransactions,
     scopedBills,
@@ -464,11 +486,11 @@ export function FinancesView() {
     fixedMonthlyIncome,
   ]);
 
-  // Categorias (Donut)
+  // Categorias (Donut) - exclui depósitos em metas para não misturar reserva com gasto comum
   const categorySlices = useMemo<CategorySlice[]>(() => {
     const map = new Map<string, number>();
     for (const t of periodTransactions) {
-      if (t.type !== "expense") continue;
+      if (t.type !== "expense" || t.savingsGoalId) continue;
       map.set(t.category, (map.get(t.category) ?? 0) + t.amount);
     }
     const total = Array.from(map.values()).reduce((s, v) => s + v, 0);
@@ -544,10 +566,15 @@ export function FinancesView() {
   const handleCreateTx = async (e: React.FormEvent) => {
     e.preventDefault();
     const amount = Number(txAmount.replace(",", "."));
+    const isGoalTx = txKind === "goal_deposit" || txKind === "goal_withdraw";
     if (!amount || !txDesc.trim()) return;
+    if (isGoalTx && !txSavingsGoalId) return;
     const occurredAt = `${txDate}T12:00:00-03:00`;
+    const txType: TransactionType =
+      txKind === "income" || txKind === "goal_withdraw" ? "income" : "expense";
     const linkedSubId =
-      txType === "expense" && txSubscriptionId ? txSubscriptionId : null;
+      txKind === "expense" && txSubscriptionId ? txSubscriptionId : null;
+    const linkedGoalId = isGoalTx ? txSavingsGoalId : null;
 
     await fetch("/api/transactions", {
       method: "POST",
@@ -556,15 +583,17 @@ export function FinancesView() {
         scope: txScope,
         type: txType,
         amount,
-        category: txCategory.trim() || "Outros",
+        category: txCategory.trim() || (isGoalTx ? "Metas" : "Outros"),
         description: txDesc.trim(),
         subscriptionId: linkedSubId,
+        savingsGoalId: linkedGoalId,
         occurredAt,
       }),
     });
     setTxAmount("");
     setTxDesc("");
     setTxSubscriptionId("");
+    setTxSavingsGoalId("");
     setCreateTxOpen(false);
     await refresh();
   };
@@ -573,12 +602,20 @@ export function FinancesView() {
     e.preventDefault();
     if (!editingTx) return;
     const amount = Number(editTxAmount.replace(",", "."));
+    const isGoalTx =
+      editTxKind === "goal_deposit" || editTxKind === "goal_withdraw";
     if (!amount || !editTxDesc.trim()) return;
+    if (isGoalTx && !editTxSavingsGoalId) return;
     const occurredAt = `${editTxDate}T12:00:00-03:00`;
+    const editType: TransactionType =
+      editTxKind === "income" || editTxKind === "goal_withdraw"
+        ? "income"
+        : "expense";
     const linkedSubId =
-      editTxType === "expense" && editTxSubscriptionId
+      editTxKind === "expense" && editTxSubscriptionId
         ? editTxSubscriptionId
         : null;
+    const linkedGoalId = isGoalTx ? editTxSavingsGoalId : null;
 
     setSavingEditTx(true);
     try {
@@ -587,11 +624,12 @@ export function FinancesView() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           scope: editTxScope,
-          type: editTxType,
+          type: editType,
           amount,
-          category: editTxCategory.trim() || "Outros",
+          category: editTxCategory.trim() || (isGoalTx ? "Metas" : "Outros"),
           description: editTxDesc.trim(),
           subscriptionId: linkedSubId,
+          savingsGoalId: linkedGoalId,
           occurredAt,
         }),
       });
@@ -604,17 +642,25 @@ export function FinancesView() {
 
   const startEditTx = (tx: Transaction) => {
     setEditingTx(tx);
-    setEditTxType(tx.type);
+    if (tx.savingsGoalId) {
+      setEditTxKind(tx.type === "expense" ? "goal_deposit" : "goal_withdraw");
+      setEditTxSavingsGoalId(tx.savingsGoalId);
+      setEditTxSubscriptionId("");
+    } else {
+      setEditTxKind(tx.type);
+      setEditTxSavingsGoalId("");
+      setEditTxSubscriptionId(tx.subscriptionId ?? "");
+    }
     setEditTxScope(tx.scope);
     setEditTxAmount(String(tx.amount));
     setEditTxCategory(tx.category);
     setEditTxDesc(tx.description);
-    setEditTxSubscriptionId(tx.subscriptionId ?? "");
     setEditTxDate(toDateKeyBR(tx.occurredAt));
   };
 
   const startLogExpenseForBill = (bill: Subscription) => {
-    setTxType("expense");
+    setTxKind("expense");
+    setTxSavingsGoalId("");
     setTxScope(bill.scope);
     setTxCategory(bill.category);
     setTxDesc("");
@@ -958,7 +1004,10 @@ export function FinancesView() {
               {formatBRL(stats.totalOutflow)}
             </div>
             <div className="mt-1 text-xs tabular-nums text-[var(--ink-secondary)]">
-              Variáveis: {formatBRL(stats.txExpense)}
+              Gastos: {formatBRL(stats.txExpenseCommon)}
+              {stats.txGoalDeposit > 0
+                ? ` · Metas: ${formatBRL(stats.txGoalDeposit)}`
+                : ""}
               {periodMode === "monthly" && stats.cardsMonthTotal > 0
                 ? ` · Cartões: ${formatBRL(stats.cardsMonthTotal)}`
                 : ""}
@@ -1035,7 +1084,7 @@ export function FinancesView() {
               />
               <CategoryDonutChart
                 slices={categorySlices}
-                totalExpense={stats.txExpense}
+                totalExpense={stats.txExpenseCommon}
               />
             </div>
 
@@ -1222,16 +1271,37 @@ export function FinancesView() {
                     </label>
                     <select
                       id="tx-type"
-                      value={txType}
+                      value={txKind}
                       onChange={(e) => {
-                        const nextType = e.target.value as TransactionType;
-                        setTxType(nextType);
-                        if (nextType === "income") setTxSubscriptionId("");
+                        const nextKind = e.target.value as TxFormKind;
+                        setTxKind(nextKind);
+                        if (nextKind === "goal_deposit" || nextKind === "goal_withdraw") {
+                          setTxSubscriptionId("");
+                          setTxCategory("Metas");
+                          const availableGoals = data?.savingsGoals ?? [];
+                          const chosen =
+                            availableGoals.find((g) => g.id === txSavingsGoalId) ??
+                            availableGoals[0];
+                          if (chosen) {
+                            setTxSavingsGoalId(chosen.id);
+                            setTxScope(chosen.scope);
+                            setTxDesc(
+                              nextKind === "goal_deposit"
+                                ? `Depósito em ${chosen.name}`
+                                : `Resgate de ${chosen.name}`
+                            );
+                          }
+                        } else {
+                          setTxSavingsGoalId("");
+                          if (nextKind === "income") setTxSubscriptionId("");
+                        }
                       }}
                       className="min-h-[40px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
                     >
                       <option value="expense">Despesa</option>
                       <option value="income">Receita</option>
+                      <option value="goal_deposit">Depósito em meta</option>
+                      <option value="goal_withdraw">Resgate de meta</option>
                     </select>
                   </div>
 
@@ -1333,7 +1403,54 @@ export function FinancesView() {
                   </button>
                 </div>
 
-                {txType === "expense" &&
+                {(txKind === "goal_deposit" || txKind === "goal_withdraw") && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2">
+                    <label
+                      htmlFor="tx-goal-link"
+                      className="text-[11px] font-semibold text-[var(--ink-secondary)]"
+                    >
+                      Meta vinculada:
+                    </label>
+                    {(data?.savingsGoals ?? []).length === 0 ? (
+                      <span className="text-xs text-[var(--clay-ink)]">
+                        Crie uma meta na aba &ldquo;Metas e Reserva&rdquo; primeiro.
+                      </span>
+                    ) : (
+                      <select
+                        id="tx-goal-link"
+                        required
+                        value={txSavingsGoalId}
+                        onChange={(e) => {
+                          const nextId = e.target.value;
+                          setTxSavingsGoalId(nextId);
+                          const chosen = (data?.savingsGoals ?? []).find(
+                            (g) => g.id === nextId
+                          );
+                          if (chosen) {
+                            setTxScope(chosen.scope);
+                            setTxCategory("Metas");
+                            setTxDesc(
+                              txKind === "goal_deposit"
+                                ? `Depósito em ${chosen.name}`
+                                : `Resgate de ${chosen.name}`
+                            );
+                          }
+                        }}
+                        className="min-h-[34px] min-w-[200px] flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--ink-primary)] sm:max-w-sm"
+                      >
+                        <option value="">Selecione uma meta</option>
+                        {(data?.savingsGoals ?? []).map((g) => (
+                          <option key={g.id} value={g.id}>
+                            {g.name} ({formatBRL(g.currentAmount)} /{" "}
+                            {formatBRL(g.targetAmount)})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                )}
+
+                {txKind === "expense" &&
                   scopedBills.some((b) => b.active) && (
                     <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2">
                       <label
@@ -1436,6 +1553,9 @@ export function FinancesView() {
                   const linkedBill = t.subscriptionId
                     ? stats.billsById.get(t.subscriptionId)
                     : undefined;
+                  const linkedGoal = t.savingsGoalId
+                    ? stats.goalsById.get(t.savingsGoalId)
+                    : undefined;
                   return (
                     <div
                       key={t.id}
@@ -1454,6 +1574,14 @@ export function FinancesView() {
                               {linkedBill.kind === "budget"
                                 ? `Estimativa: ${linkedBill.name}`
                                 : `Conta: ${linkedBill.name}`}
+                            </span>
+                          )}
+                          {t.savingsGoalId && (
+                            <span className="rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
+                              {t.type === "expense"
+                                ? "Depósito em meta"
+                                : "Resgate de meta"}
+                              {linkedGoal ? `: ${linkedGoal.name}` : ""}
                             </span>
                           )}
                         </div>
@@ -2213,14 +2341,27 @@ export function FinancesView() {
                             </button>
                           </div>
                         </div>
+                        <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[var(--ink-secondary)]">
+                          <input
+                            type="checkbox"
+                            checked={goalRecordTx[g.id] ?? true}
+                            onChange={(e) =>
+                              setGoalRecordTx((prev) => ({
+                                ...prev,
+                                [g.id]: e.target.checked,
+                              }))
+                            }
+                            className="h-3.5 w-3.5 rounded border-[var(--border-strong)] accent-[var(--accent)]"
+                          />
+                          <span>Registrar no saldo do mês</span>
+                        </label>
                         {note ? (
                           <p className="text-[11px] font-medium text-[var(--clay-ink)]">
                             {note}
                           </p>
                         ) : (
                           <p className="text-[11px] leading-snug text-[var(--ink-muted)]">
-                            Digite qualquer valor para somar, retirar ou substituir
-                            o saldo atual.
+                            Adicionar e Retirar registram no extrato quando marcado; Definir saldo faz apenas ajuste manual.
                           </p>
                         )}
                       </div>
@@ -2324,16 +2465,37 @@ export function FinancesView() {
             </label>
             <select
               id="edit-tx-type"
-              value={editTxType}
+              value={editTxKind}
               onChange={(e) => {
-                const nextType = e.target.value as TransactionType;
-                setEditTxType(nextType);
-                if (nextType === "income") setEditTxSubscriptionId("");
+                const nextKind = e.target.value as TxFormKind;
+                setEditTxKind(nextKind);
+                if (nextKind === "goal_deposit" || nextKind === "goal_withdraw") {
+                  setEditTxSubscriptionId("");
+                  setEditTxCategory("Metas");
+                  const availableGoals = data?.savingsGoals ?? [];
+                  const chosen =
+                    availableGoals.find((g) => g.id === editTxSavingsGoalId) ??
+                    availableGoals[0];
+                  if (chosen) {
+                    setEditTxSavingsGoalId(chosen.id);
+                    setEditTxScope(chosen.scope);
+                    setEditTxDesc(
+                      nextKind === "goal_deposit"
+                        ? `Depósito em ${chosen.name}`
+                        : `Resgate de ${chosen.name}`
+                    );
+                  }
+                } else {
+                  setEditTxSavingsGoalId("");
+                  if (nextKind === "income") setEditTxSubscriptionId("");
+                }
               }}
               className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)]"
             >
               <option value="expense">Despesa</option>
               <option value="income">Receita</option>
+              <option value="goal_deposit">Depósito em meta</option>
+              <option value="goal_withdraw">Resgate de meta</option>
             </select>
           </div>
 
@@ -2427,7 +2589,48 @@ export function FinancesView() {
           </div>
         </div>
 
-        {editTxType === "expense" && (data?.subscriptions ?? []).some((b) => b.active) && (
+        {(editTxKind === "goal_deposit" || editTxKind === "goal_withdraw") && (
+          <div className="flex min-w-0 flex-col gap-1">
+            <label
+              htmlFor="edit-tx-goal-link"
+              className="px-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+            >
+              Meta vinculada
+            </label>
+            <select
+              id="edit-tx-goal-link"
+              required
+              value={editTxSavingsGoalId}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setEditTxSavingsGoalId(nextId);
+                const chosen = (data?.savingsGoals ?? []).find(
+                  (g) => g.id === nextId
+                );
+                if (chosen) {
+                  setEditTxScope(chosen.scope);
+                  setEditTxCategory("Metas");
+                  setEditTxDesc(
+                    editTxKind === "goal_deposit"
+                      ? `Depósito em ${chosen.name}`
+                      : `Resgate de ${chosen.name}`
+                  );
+                }
+              }}
+              className="min-h-[42px] w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm text-[var(--ink-primary)]"
+            >
+              <option value="">Selecione uma meta</option>
+              {(data?.savingsGoals ?? []).map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name} ({formatBRL(g.currentAmount)} /{" "}
+                  {formatBRL(g.targetAmount)})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {editTxKind === "expense" && (data?.subscriptions ?? []).some((b) => b.active) && (
           <div className="flex min-w-0 flex-col gap-1">
             <label
               htmlFor="edit-tx-bill-link"

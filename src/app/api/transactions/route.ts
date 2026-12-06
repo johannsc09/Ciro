@@ -16,6 +16,10 @@ export async function POST(req: NextRequest) {
       typeof body.subscriptionId === "string" && body.subscriptionId.trim()
         ? body.subscriptionId.trim()
         : null,
+    savingsGoalId:
+      typeof body.savingsGoalId === "string" && body.savingsGoalId.trim()
+        ? body.savingsGoalId.trim()
+        : null,
     occurredAt: body.occurredAt,
   });
   return NextResponse.json(tx, { status: 201 });

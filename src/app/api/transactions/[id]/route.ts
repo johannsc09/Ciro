@@ -31,6 +31,12 @@ export async function PATCH(
         : typeof body.subscriptionId === "string"
           ? body.subscriptionId.trim() || null
           : undefined,
+    savingsGoalId:
+      body.savingsGoalId === null
+        ? null
+        : typeof body.savingsGoalId === "string"
+          ? body.savingsGoalId.trim() || null
+          : undefined,
     occurredAt:
       typeof body.occurredAt === "string" ? body.occurredAt : undefined,
   });

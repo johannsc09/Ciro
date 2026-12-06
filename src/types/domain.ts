@@ -87,6 +87,7 @@ export interface Transaction {
   category: string;
   description: string;
   subscriptionId?: string | null;
+  savingsGoalId?: string | null;
   occurredAt: string;
   createdAt: string;
 }

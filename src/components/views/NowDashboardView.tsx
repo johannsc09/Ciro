@@ -183,6 +183,10 @@ export function NowDashboardView() {
     const monthExpense = monthTxs
       .filter((t) => t.type === "expense")
       .reduce((s, t) => s + t.amount, 0);
+    const monthGoalDeposit = monthTxs
+      .filter((t) => t.type === "expense" && Boolean(t.savingsGoalId))
+      .reduce((s, t) => s + t.amount, 0);
+    const monthExpenseCommon = Math.max(0, monthExpense - monthGoalDeposit);
 
     const activeBills = (data?.subscriptions ?? [])
       .filter((s) => s.active)
@@ -220,6 +224,8 @@ export function NowDashboardView() {
     return {
       monthIncome,
       monthExpense,
+      monthExpenseCommon,
+      monthGoalDeposit,
       monthBalance: monthIncome - monthExpense,
       todayExpense,
       subsMonthly,
@@ -1268,11 +1274,16 @@ export function NowDashboardView() {
                 <div className="rounded-xl border border-[var(--clay-border)] bg-[var(--clay-bg)] p-3">
                   <div className="flex items-center gap-1 text-[11px] font-medium text-[var(--clay-ink)]">
                     <ArrowDownRight aria-hidden={true} className="h-3.5 w-3.5" />
-                    <span>Saídas</span>
+                    <span>Gastos</span>
                   </div>
                   <div className="mt-1 font-semibold tabular-nums text-[var(--clay-ink)]">
-                    {formatBRL(financeStats.monthExpense)}
+                    {formatBRL(financeStats.monthExpenseCommon)}
                   </div>
+                  {financeStats.monthGoalDeposit > 0 && (
+                    <div className="mt-0.5 text-[10px] font-medium tabular-nums text-[var(--ink-secondary)]">
+                      + {formatBRL(financeStats.monthGoalDeposit)} em metas
+                    </div>
+                  )}
                 </div>
                 <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
                   <div className="text-[11px] font-medium text-[var(--ink-secondary)]">

@@ -528,6 +528,7 @@ export async function getOverview(
       category: t.category,
       description: t.description,
       subscriptionId: t.subscription_id ?? null,
+      savingsGoalId: t.savings_goal_id ?? null,
       occurredAt: t.occurred_at,
       createdAt: t.created_at,
     })),
@@ -760,6 +761,47 @@ export async function clearChatMessages(userId: string): Promise<void> {
 }
 
 // --- Transactions ---
+function goalDeltaForTransaction(
+  type: TransactionType,
+  amount: number,
+  savingsGoalId: string | null | undefined
+): number {
+  if (!savingsGoalId) return 0;
+  const val = Math.abs(Number(amount) || 0);
+  return type === "expense" ? val : -val;
+}
+
+async function applySavingsGoalDelta(
+  userId: string,
+  goalId: string,
+  delta: number
+): Promise<void> {
+  if (!delta) return;
+  if (isLocalMode(userId)) {
+    await updateLocalStore((store) => {
+      const g = store.savingsGoals.find((item) => item.id === goalId);
+      if (g) {
+        g.currentAmount = Math.max(0, Number(g.currentAmount) + delta);
+      }
+    });
+    return;
+  }
+  const supabase = await getDb();
+  const { data: existing } = await supabase
+    .from("savings_goals")
+    .select("current_amount")
+    .eq("id", goalId)
+    .eq("user_id", userId)
+    .single();
+  if (!existing) return;
+  const nextAmount = Math.max(0, Number(existing.current_amount) + delta);
+  await supabase
+    .from("savings_goals")
+    .update({ current_amount: nextAmount })
+    .eq("id", goalId)
+    .eq("user_id", userId);
+}
+
 export async function createTransaction(
   userId: string,
   input: {
@@ -769,12 +811,20 @@ export async function createTransaction(
     category: string;
     description: string;
     subscriptionId?: string | null;
+    savingsGoalId?: string | null;
     occurredAt?: string;
+    skipGoalSync?: boolean;
   }
 ): Promise<Transaction> {
   const now = new Date().toISOString();
   const occurredAt = input.occurredAt ?? now;
-  const subscriptionId = input.subscriptionId ? String(input.subscriptionId) : null;
+  const savingsGoalId = input.savingsGoalId ? String(input.savingsGoalId) : null;
+  const subscriptionId = savingsGoalId
+    ? null
+    : input.subscriptionId
+      ? String(input.subscriptionId)
+      : null;
+
   if (isLocalMode(userId)) {
     const tx = await updateLocalStore((store) => {
       const createdTx: Transaction = {
@@ -786,10 +836,18 @@ export async function createTransaction(
         category: input.category || "Outros",
         description: input.description,
         subscriptionId,
+        savingsGoalId,
         occurredAt,
         createdAt: now,
       };
       store.transactions.unshift(createdTx);
+      if (!input.skipGoalSync && savingsGoalId) {
+        const g = store.savingsGoals.find((item) => item.id === savingsGoalId);
+        if (g) {
+          const delta = goalDeltaForTransaction(input.type, Number(input.amount), savingsGoalId);
+          g.currentAmount = Math.max(0, Number(g.currentAmount) + delta);
+        }
+      }
       return createdTx;
     });
     await recordModulePresenceBonus(userId, "finances");
@@ -807,11 +865,18 @@ export async function createTransaction(
       category: input.category || "Outros",
       description: input.description,
       subscription_id: subscriptionId,
+      savings_goal_id: savingsGoalId,
       occurred_at: occurredAt,
     })
     .select("*")
     .single();
   if (error) throw error;
+
+  if (!input.skipGoalSync && savingsGoalId) {
+    const delta = goalDeltaForTransaction(input.type, Number(input.amount), savingsGoalId);
+    await applySavingsGoalDelta(userId, savingsGoalId, delta);
+  }
+
   void recordModulePresenceBonus(userId, "finances").catch(() => {});
   return {
     id: data.id,
@@ -822,6 +887,7 @@ export async function createTransaction(
     category: data.category,
     description: data.description,
     subscriptionId: data.subscription_id ?? null,
+    savingsGoalId: data.savings_goal_id ?? null,
     occurredAt: data.occurred_at,
     createdAt: data.created_at,
   };
@@ -837,6 +903,7 @@ export async function updateTransaction(
     category: string;
     description: string;
     subscriptionId: string | null;
+    savingsGoalId: string | null;
     occurredAt: string;
   }>
 ): Promise<Transaction | null> {
@@ -844,24 +911,73 @@ export async function updateTransaction(
     return updateLocalStore((store) => {
       const tx = store.transactions.find((t) => t.id === id);
       if (!tx) return null;
+
+      const prevType = tx.type;
+      const prevAmount = Number(tx.amount);
+      const prevGoalId = tx.savingsGoalId ?? null;
+
       if (patch.scope !== undefined) tx.scope = patch.scope;
       if (patch.type !== undefined) tx.type = patch.type;
       if (patch.amount !== undefined) tx.amount = Number(patch.amount);
       if (patch.category !== undefined) tx.category = patch.category;
       if (patch.description !== undefined) tx.description = patch.description;
-      if (patch.subscriptionId !== undefined) tx.subscriptionId = patch.subscriptionId;
+      if (patch.savingsGoalId !== undefined) {
+        tx.savingsGoalId = patch.savingsGoalId;
+        if (patch.savingsGoalId) tx.subscriptionId = null;
+      }
+      if (patch.subscriptionId !== undefined) {
+        tx.subscriptionId = patch.subscriptionId;
+        if (patch.subscriptionId) tx.savingsGoalId = null;
+      }
       if (patch.occurredAt !== undefined) tx.occurredAt = patch.occurredAt;
+
+      const nextGoalId = tx.savingsGoalId ?? null;
+      const prevDelta = goalDeltaForTransaction(prevType, prevAmount, prevGoalId);
+      const nextDelta = goalDeltaForTransaction(tx.type, tx.amount, nextGoalId);
+
+      if (prevGoalId === nextGoalId) {
+        if (nextGoalId && nextDelta - prevDelta !== 0) {
+          const g = store.savingsGoals.find((item) => item.id === nextGoalId);
+          if (g) g.currentAmount = Math.max(0, Number(g.currentAmount) + (nextDelta - prevDelta));
+        }
+      } else {
+        if (prevGoalId && prevDelta !== 0) {
+          const prevGoal = store.savingsGoals.find((item) => item.id === prevGoalId);
+          if (prevGoal) prevGoal.currentAmount = Math.max(0, Number(prevGoal.currentAmount) - prevDelta);
+        }
+        if (nextGoalId && nextDelta !== 0) {
+          const nextGoal = store.savingsGoals.find((item) => item.id === nextGoalId);
+          if (nextGoal) nextGoal.currentAmount = Math.max(0, Number(nextGoal.currentAmount) + nextDelta);
+        }
+      }
+
       return tx;
     });
   }
+
   const supabase = await getDb();
+  const { data: existing } = await supabase
+    .from("transactions")
+    .select("*")
+    .eq("id", id)
+    .eq("user_id", userId)
+    .single();
+  if (!existing) return null;
+
   const payload: Record<string, unknown> = {};
   if (patch.scope !== undefined) payload.scope = patch.scope;
   if (patch.type !== undefined) payload.type = patch.type;
   if (patch.amount !== undefined) payload.amount = patch.amount;
   if (patch.category !== undefined) payload.category = patch.category;
   if (patch.description !== undefined) payload.description = patch.description;
-  if (patch.subscriptionId !== undefined) payload.subscription_id = patch.subscriptionId;
+  if (patch.savingsGoalId !== undefined) {
+    payload.savings_goal_id = patch.savingsGoalId;
+    if (patch.savingsGoalId) payload.subscription_id = null;
+  }
+  if (patch.subscriptionId !== undefined) {
+    payload.subscription_id = patch.subscriptionId;
+    if (patch.subscriptionId) payload.savings_goal_id = null;
+  }
   if (patch.occurredAt !== undefined) payload.occurred_at = patch.occurredAt;
 
   const { data, error } = await supabase
@@ -872,6 +988,25 @@ export async function updateTransaction(
     .select("*")
     .single();
   if (error || !data) return null;
+
+  const prevGoalId: string | null = existing.savings_goal_id ?? null;
+  const nextGoalId: string | null = data.savings_goal_id ?? null;
+  const prevDelta = goalDeltaForTransaction(existing.type, Number(existing.amount), prevGoalId);
+  const nextDelta = goalDeltaForTransaction(data.type, Number(data.amount), nextGoalId);
+
+  if (prevGoalId === nextGoalId) {
+    if (nextGoalId && nextDelta - prevDelta !== 0) {
+      await applySavingsGoalDelta(userId, nextGoalId, nextDelta - prevDelta);
+    }
+  } else {
+    if (prevGoalId && prevDelta !== 0) {
+      await applySavingsGoalDelta(userId, prevGoalId, -prevDelta);
+    }
+    if (nextGoalId && nextDelta !== 0) {
+      await applySavingsGoalDelta(userId, nextGoalId, nextDelta);
+    }
+  }
+
   return {
     id: data.id,
     userId: data.user_id,
@@ -881,6 +1016,7 @@ export async function updateTransaction(
     category: data.category,
     description: data.description,
     subscriptionId: data.subscription_id ?? null,
+    savingsGoalId: data.savings_goal_id ?? null,
     occurredAt: data.occurred_at,
     createdAt: data.created_at,
   };
@@ -892,12 +1028,32 @@ export async function deleteTransaction(
 ): Promise<void> {
   if (isLocalMode(userId)) {
     await updateLocalStore((store) => {
+      const existing = store.transactions.find((t) => t.id === id);
+      if (existing?.savingsGoalId) {
+        const delta = goalDeltaForTransaction(existing.type, Number(existing.amount), existing.savingsGoalId);
+        const g = store.savingsGoals.find((item) => item.id === existing.savingsGoalId);
+        if (g) g.currentAmount = Math.max(0, Number(g.currentAmount) - delta);
+      }
       store.transactions = store.transactions.filter((t) => t.id !== id);
     });
     return;
   }
   const supabase = await getDb();
+  const { data: existing } = await supabase
+    .from("transactions")
+    .select("*")
+    .eq("id", id)
+    .eq("user_id", userId)
+    .single();
   await supabase.from("transactions").delete().eq("id", id).eq("user_id", userId);
+  if (existing?.savings_goal_id) {
+    const delta = goalDeltaForTransaction(
+      existing.type,
+      Number(existing.amount),
+      existing.savings_goal_id
+    );
+    await applySavingsGoalDelta(userId, existing.savings_goal_id, -delta);
+  }
 }
 
 // --- Savings Goals ---
@@ -963,11 +1119,12 @@ export async function updateSavingsGoal(
     targetAmount?: number;
     currentAmount?: number;
     addAmount?: number;
+    recordTransaction?: boolean;
     deadline?: string | null;
   }
 ): Promise<SavingsGoal | null> {
   if (isLocalMode(userId)) {
-    return updateLocalStore((store) => {
+    const updated = await updateLocalStore((store) => {
       const g = store.savingsGoals.find((item) => item.id === id);
       if (!g) return null;
       if (patch.name !== undefined) g.name = patch.name;
@@ -979,8 +1136,23 @@ export async function updateSavingsGoal(
       } else if (typeof patch.currentAmount === "number") {
         g.currentAmount = Math.max(0, patch.currentAmount);
       }
-      return g;
+      return { ...g };
     });
+    if (updated && patch.recordTransaction && typeof patch.addAmount === "number" && patch.addAmount !== 0) {
+      await createTransaction(userId, {
+        scope: updated.scope,
+        type: patch.addAmount > 0 ? "expense" : "income",
+        amount: Math.abs(patch.addAmount),
+        category: "Metas",
+        description:
+          patch.addAmount > 0
+            ? `Depósito em ${updated.name}`
+            : `Resgate de ${updated.name}`,
+        savingsGoalId: updated.id,
+        skipGoalSync: true,
+      });
+    }
+    return updated;
   }
   const supabase = await getDb();
   const { data: existing } = await supabase
@@ -1010,7 +1182,8 @@ export async function updateSavingsGoal(
     .select("*")
     .single();
   if (error) throw error;
-  return {
+
+  const updated: SavingsGoal = {
     id: data.id,
     userId: data.user_id,
     scope: data.scope,
@@ -1020,6 +1193,23 @@ export async function updateSavingsGoal(
     deadline: data.deadline,
     createdAt: data.created_at,
   };
+
+  if (patch.recordTransaction && typeof patch.addAmount === "number" && patch.addAmount !== 0) {
+    await createTransaction(userId, {
+      scope: updated.scope,
+      type: patch.addAmount > 0 ? "expense" : "income",
+      amount: Math.abs(patch.addAmount),
+      category: "Metas",
+      description:
+        patch.addAmount > 0
+          ? `Depósito em ${updated.name}`
+          : `Resgate de ${updated.name}`,
+      savingsGoalId: updated.id,
+      skipGoalSync: true,
+    });
+  }
+
+  return updated;
 }
 
 export async function deleteSavingsGoal(
@@ -1029,6 +1219,11 @@ export async function deleteSavingsGoal(
   if (isLocalMode(userId)) {
     await updateLocalStore((store) => {
       store.savingsGoals = store.savingsGoals.filter((g) => g.id !== id);
+      for (const tx of store.transactions) {
+        if (tx.savingsGoalId === id) {
+          tx.savingsGoalId = null;
+        }
+      }
     });
     return;
   }

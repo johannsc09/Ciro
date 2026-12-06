@@ -21,6 +21,10 @@ export async function PATCH(
     currentAmount:
       typeof body.currentAmount === "number" ? body.currentAmount : undefined,
     addAmount: typeof body.addAmount === "number" ? body.addAmount : undefined,
+    recordTransaction:
+      typeof body.recordTransaction === "boolean"
+        ? body.recordTransaction
+        : undefined,
     deadline: body.deadline !== undefined ? body.deadline : undefined,
   });
   if (!updated) return NextResponse.json({ error: "Não encontrado" }, { status: 404 });
