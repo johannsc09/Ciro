@@ -4,6 +4,7 @@ import type { FunctionDeclaration } from "@google/genai";
 import type { ToolActionCard } from "@/types/domain";
 import {
   clearModuleRecords,
+  createCardInvoiceItems,
   createCreditCard,
   createHabit,
   createJournalEntry,
@@ -59,6 +60,7 @@ import {
   normalizeNodeRect,
 } from "@/lib/resolutions/layout";
 import { COSMETICS_CATALOG } from "@/lib/rewards/cosmetics";
+import { formatMonthKeyShort } from "@/lib/finances/card-math";
 import { generateWeeklySummaryForUser } from "./weekly-summary";
 
 interface ToolSpec {
@@ -212,16 +214,46 @@ const TOOL_SPECS: ToolSpec[] = [
     },
   },
   {
+    name: "add_card_purchase",
+    description:
+      "Lança uma compra à vista ou parcelada (1x a 24x, com ou sem juros) diretamente na fatura de um cartão de crédito cadastrado. Usa o dia de fechamento do cartão para escolher a fatura automaticamente quando o mês não for informado.",
+    parameters: {
+      type: "object",
+      properties: {
+        card_name: { type: "string", description: "Nome ou trecho do nome do cartão (ex: 'Picpay', 'Nubank')." },
+        description: { type: "string", description: "Descrição breve da compra." },
+        amount: { type: "number", description: "Valor TOTAL da compra em reais (antes de juros, se houver)." },
+        category: { type: "string", description: "Categoria curta em português (ex: Alimentação, Compras, Lazer)." },
+        installments: { type: "number", description: "Número de parcelas (1 a 24, padrão 1)." },
+        interest_rate: { type: "number", description: "Taxa de juros em % (opcional, padrão 0)." },
+        interest_mode: {
+          type: "string",
+          enum: ["monthly", "total"],
+          description: "'monthly' para % ao mês via Tabela Price (padrão) ou 'total' para acréscimo percentual fixo sobre o total.",
+        },
+        first_month_key: { type: "string", description: "Mês YYYY-MM da 1ª fatura (opcional; se omitido, calculado pelo fechamento do cartão)." },
+        purchased_at: { type: "string", description: "Data/hora ISO-8601 da compra (opcional)." },
+      },
+      required: ["card_name", "description", "amount"],
+    },
+  },
+  {
     name: "update_card_invoice",
     description:
-      "Registra uma nova fatura mensal de cartão, marca como paga/aberta ou altera o valor. Criar fatura nova ou marcar como paga executa imediatamente; só exige confirmed=true para sobrescrever uma fatura já preenchida com outro valor.",
+      "Paga (integral ou parcialmente), reabre ou ajusta o valor de uma fatura mensal de cartão. Ao pagar (paid=true ou pay_amount>0), registra automaticamente o lançamento do pagamento no extrato do mês por padrão (record_transaction=true), exceto quando o usuário pedir para não lançar no extrato.",
     parameters: {
       type: "object",
       properties: {
         card_name: { type: "string", description: "Nome do cartão." },
         month_key: { type: "string", description: "Mês YYYY-MM (opcional, padrão mês atual)." },
-        amount: { type: "number", description: "Valor da fatura em reais (opcional)." },
-        paid: { type: "boolean", description: "true para paga, false para aberta (opcional)." },
+        amount: { type: "number", description: "Novo valor total da fatura em reais (opcional, exige confirmed=true para sobrescrever valor existente)." },
+        paid: { type: "boolean", description: "true para pagar/marcar paga, false para reabrir (remove o lançamento de pagamento vinculado)." },
+        pay_amount: { type: "number", description: "Valor pago em reais (opcional; use para pagamento parcial ou com juros/desconto)." },
+        record_transaction: {
+          type: "boolean",
+          description: "Para pagamentos: true (padrão) cria o lançamento de pagamento no extrato do mês; use false apenas se o usuário pedir para não lançar no extrato.",
+        },
+        paid_at: { type: "string", description: "Data/hora ISO-8601 do pagamento (opcional)." },
         confirmed: {
           type: "boolean",
           description: "Necessário apenas se estiver sobrescrevendo o valor de uma fatura já existente.",
@@ -814,11 +846,26 @@ const createCardSchema = z.object({
   initial_invoice_month: z.string().optional(),
 });
 
+const addCardPurchaseSchema = z.object({
+  card_name: z.string().min(1),
+  description: z.string().min(1),
+  amount: z.coerce.number().positive(),
+  category: z.string().default("Outros"),
+  installments: z.coerce.number().int().min(1).max(24).default(1),
+  interest_rate: z.coerce.number().nonnegative().default(0),
+  interest_mode: z.enum(["monthly", "total"]).default("monthly"),
+  first_month_key: z.string().optional(),
+  purchased_at: z.string().optional(),
+});
+
 const updateInvoiceSchema = z.object({
   card_name: z.string().min(1),
   month_key: z.string().optional(),
   amount: z.coerce.number().nonnegative().optional(),
   paid: z.boolean().optional(),
+  pay_amount: z.coerce.number().positive().optional(),
+  record_transaction: z.boolean().optional(),
+  paid_at: z.string().optional(),
   confirmed: z.boolean().optional(),
 });
 
@@ -1424,6 +1471,67 @@ export async function executeTool(
       };
     }
 
+    case "add_card_purchase": {
+      const parsed = addCardPurchaseSchema.parse(rawArgs);
+      const overview = await loadOverview();
+      const q = parsed.card_name.trim().toLowerCase();
+      const card = overview.creditCards.find(
+        (c) =>
+          c.name.toLowerCase().includes(q) || q.includes(c.name.toLowerCase())
+      );
+      if (!card) {
+        return {
+          result: {
+            ok: false,
+            error: `Cartão "${parsed.card_name}" não encontrado.`,
+          },
+        };
+      }
+      const { items, invoices, plan } = await createCardInvoiceItems(userId, {
+        cardId: card.id,
+        description: parsed.description,
+        category: parsed.category,
+        principalAmount: parsed.amount,
+        installments: parsed.installments,
+        interestRate: parsed.interest_rate,
+        interestMode: parsed.interest_mode,
+        firstMonthKey: parsed.first_month_key,
+        purchasedAt: parsed.purchased_at,
+      });
+      const firstMk = items[0]?.monthKey ?? currentMonthKeyBR();
+      const installmentSummary =
+        plan.installments > 1
+          ? `${plan.installments}x de ${formatBRL(plan.regularInstallmentAmount)}${
+              plan.totalInterest > 0
+                ? ` (juros +${formatBRL(plan.totalInterest)})`
+                : ""
+            }`
+          : "À vista";
+      return {
+        result: {
+          ok: true,
+          card: card.name,
+          firstMonthKey: firstMk,
+          plan,
+          itemsCount: items.length,
+          invoicesUpdated: invoices.map((i) => ({
+            monthKey: i.monthKey,
+            amount: i.amount,
+          })),
+        },
+        actionCard: {
+          id: crypto.randomUUID(),
+          toolName: name,
+          module: "finances",
+          title: `${card.name}: ${parsed.description}`,
+          subtitle: `${parsed.category} • ${installmentSummary} • 1ª fatura ${formatMonthKeyShort(firstMk)}`,
+          badge: formatBRL(plan.totalAmount),
+          entityType: "credit_card",
+          entityId: card.id,
+        },
+      };
+    }
+
     case "update_card_invoice": {
       const parsed = updateInvoiceSchema.parse(rawArgs);
       const overview = await loadOverview();
@@ -1460,26 +1568,47 @@ export async function executeTool(
         };
       }
 
+      const isPaying =
+        parsed.paid === true ||
+        (parsed.pay_amount !== undefined && parsed.pay_amount > 0);
+      const shouldRecordTx = isPaying
+        ? (parsed.record_transaction ?? true)
+        : false;
+
       const inv = await upsertCardInvoice(userId, card.id, mk, {
-        amount:
-          parsed.amount !== undefined
-            ? parsed.amount
-            : (existingInv?.amount ?? 0),
-        paid:
-          parsed.paid !== undefined
-            ? parsed.paid
-            : Boolean(existingInv?.paid ?? false),
+        amount: parsed.amount,
+        paid: parsed.paid,
+        payAmount: parsed.pay_amount,
+        paidAt: parsed.paid_at,
+        recordTransaction: shouldRecordTx,
       });
+
+      const statusText = inv.paid
+        ? shouldRecordTx
+          ? "Paga • Registrado no extrato do mês"
+          : "Marcada como paga"
+        : inv.paidAmount > 0
+          ? shouldRecordTx
+            ? `Parcial (${formatBRL(inv.paidAmount)} de ${formatBRL(inv.amount)}) • Registrado no extrato`
+            : `Parcial (${formatBRL(inv.paidAmount)} de ${formatBRL(inv.amount)})`
+          : "Fatura em aberto";
+
       return {
-        result: { ok: true, card: card.name, invoice: inv },
+        result: {
+          ok: true,
+          card: card.name,
+          invoice: inv,
+          recordedTransaction: shouldRecordTx,
+        },
         actionCard: {
           id: crypto.randomUUID(),
           toolName: name,
           module: "finances",
-          title: `Fatura ${card.name} (${mk})`,
-          subtitle: inv.paid ? "Marcada como paga" : "Fatura em aberto",
+          title: `Fatura ${card.name} (${formatMonthKeyShort(mk)})`,
+          subtitle: statusText,
           badge: formatBRL(inv.amount),
-          entityType: "overview",
+          entityType: "credit_card",
+          entityId: card.id,
         },
       };
     }
@@ -3268,6 +3397,7 @@ export async function executeTool(
           billPayments: overview.billPayments,
           creditCards: overview.creditCards,
           cardInvoices: overview.cardInvoices,
+          cardInvoiceItems: overview.cardInvoiceItems.slice(0, 30),
         };
       }
       if (mod === "all" || mod === "tasks") {

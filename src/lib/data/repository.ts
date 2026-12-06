@@ -4,6 +4,7 @@ import type {
   AppStatus,
   BillPayment,
   CardInvoice,
+  CardInvoiceItem,
   ChatMessage,
   CreditCard,
   EquippedCosmetics,
@@ -42,6 +43,13 @@ import {
 } from "@/lib/supabase/config";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { readLocalStore, updateLocalStore } from "./local-store";
+import {
+  addMonthsToKey,
+  calculateInstallmentPlan,
+  formatMonthKeyShort,
+  resolveInvoiceMonthKey,
+  type InstallmentInterestMode,
+} from "@/lib/finances/card-math";
 import {
   createUserReward,
   deleteUserReward,
@@ -249,6 +257,9 @@ export async function getOverview(
       billPayments: store.billPayments ?? [],
       creditCards: store.creditCards ?? [],
       cardInvoices: store.cardInvoices ?? [],
+      cardInvoiceItems: [...(store.cardInvoiceItems ?? [])].sort((a, b) =>
+        b.purchasedAt.localeCompare(a.purchasedAt)
+      ),
       habits: computeHabitStats(store.habits, store.habitLogs),
       tasks: [...store.tasks].sort((a, b) =>
         b.createdAt.localeCompare(a.createdAt)
@@ -286,6 +297,7 @@ export async function getOverview(
     billPaymentsRes,
     cardsRes,
     invoicesRes,
+    invoiceItemsRes,
     habitsRes,
     habitLogsRes,
     tasksRes,
@@ -323,6 +335,11 @@ export async function getOverview(
       .eq("user_id", userId)
       .order("created_at", { ascending: true }),
     supabase.from("card_invoices").select("*").eq("user_id", userId),
+    supabase
+      .from("card_invoice_items")
+      .select("*")
+      .eq("user_id", userId)
+      .order("purchased_at", { ascending: false }),
     supabase
       .from("habits")
       .select("*")
@@ -542,6 +559,7 @@ export async function getOverview(
       description: t.description,
       subscriptionId: t.subscription_id ?? null,
       savingsGoalId: t.savings_goal_id ?? null,
+      cardInvoiceId: t.card_invoice_id ?? null,
       occurredAt: t.occurred_at,
       createdAt: t.created_at,
     })),
@@ -599,8 +617,26 @@ export async function getOverview(
         cardId: inv.card_id,
         monthKey: inv.month_key,
         amount: Number(inv.amount ?? 0),
+        manualAmount: Number(inv.manual_amount ?? inv.amount ?? 0),
+        paidAmount: Number(inv.paid_amount ?? (inv.paid ? inv.amount ?? 0 : 0)),
         paid: Boolean(inv.paid),
         updatedAt: inv.updated_at,
+      })
+    ),
+    cardInvoiceItems: (invoiceItemsRes.error ? [] : invoiceItemsRes.data ?? []).map(
+      (item): CardInvoiceItem => ({
+        id: item.id,
+        userId: item.user_id,
+        cardId: item.card_id,
+        monthKey: item.month_key,
+        installmentGroupId: item.installment_group_id ?? null,
+        installmentNumber: Number(item.installment_number ?? 1),
+        installmentTotal: Number(item.installment_total ?? 1),
+        amount: Number(item.amount ?? 0),
+        category: item.category ?? "Outros",
+        description: item.description ?? "",
+        purchasedAt: item.purchased_at,
+        createdAt: item.created_at,
       })
     ),
     habits: computeHabitStats(habits, habitLogs),
@@ -858,18 +894,26 @@ export async function createTransaction(
     description: string;
     subscriptionId?: string | null;
     savingsGoalId?: string | null;
+    cardInvoiceId?: string | null;
     occurredAt?: string;
     skipGoalSync?: boolean;
+    skipInvoiceSync?: boolean;
   }
 ): Promise<Transaction> {
   const now = new Date().toISOString();
   const occurredAt = input.occurredAt ?? now;
-  const savingsGoalId = input.savingsGoalId ? String(input.savingsGoalId) : null;
-  const subscriptionId = savingsGoalId
+  const cardInvoiceId = input.cardInvoiceId ? String(input.cardInvoiceId) : null;
+  const savingsGoalId = cardInvoiceId
     ? null
-    : input.subscriptionId
-      ? String(input.subscriptionId)
+    : input.savingsGoalId
+      ? String(input.savingsGoalId)
       : null;
+  const subscriptionId =
+    cardInvoiceId || savingsGoalId
+      ? null
+      : input.subscriptionId
+        ? String(input.subscriptionId)
+        : null;
 
   if (isLocalMode(userId)) {
     const tx = await updateLocalStore((store) => {
@@ -883,6 +927,7 @@ export async function createTransaction(
         description: input.description,
         subscriptionId,
         savingsGoalId,
+        cardInvoiceId,
         occurredAt,
         createdAt: now,
       };
@@ -896,6 +941,9 @@ export async function createTransaction(
       }
       return createdTx;
     });
+    if (!input.skipInvoiceSync && cardInvoiceId) {
+      await recalculateCardInvoicePaid(userId, cardInvoiceId);
+    }
     await recordModulePresenceBonus(userId, "finances");
     return tx;
   }
@@ -912,6 +960,7 @@ export async function createTransaction(
       description: input.description,
       subscription_id: subscriptionId,
       savings_goal_id: savingsGoalId,
+      card_invoice_id: cardInvoiceId,
       occurred_at: occurredAt,
     })
     .select("*")
@@ -921,6 +970,9 @@ export async function createTransaction(
   if (!input.skipGoalSync && savingsGoalId) {
     const delta = goalDeltaForTransaction(input.type, Number(input.amount), savingsGoalId);
     await applySavingsGoalDelta(userId, savingsGoalId, delta);
+  }
+  if (!input.skipInvoiceSync && cardInvoiceId) {
+    await recalculateCardInvoicePaid(userId, cardInvoiceId);
   }
 
   void recordModulePresenceBonus(userId, "finances").catch(() => {});
@@ -934,6 +986,7 @@ export async function createTransaction(
     description: data.description,
     subscriptionId: data.subscription_id ?? null,
     savingsGoalId: data.savings_goal_id ?? null,
+    cardInvoiceId: data.card_invoice_id ?? null,
     occurredAt: data.occurred_at,
     createdAt: data.created_at,
   };
@@ -950,33 +1003,51 @@ export async function updateTransaction(
     description: string;
     subscriptionId: string | null;
     savingsGoalId: string | null;
+    cardInvoiceId: string | null;
     occurredAt: string;
   }>
 ): Promise<Transaction | null> {
   if (isLocalMode(userId)) {
-    return updateLocalStore((store) => {
+    let prevInvoiceId: string | null = null;
+    let nextInvoiceId: string | null = null;
+    const updated = await updateLocalStore((store) => {
       const tx = store.transactions.find((t) => t.id === id);
       if (!tx) return null;
 
       const prevType = tx.type;
       const prevAmount = Number(tx.amount);
       const prevGoalId = tx.savingsGoalId ?? null;
+      prevInvoiceId = tx.cardInvoiceId ?? null;
 
       if (patch.scope !== undefined) tx.scope = patch.scope;
       if (patch.type !== undefined) tx.type = patch.type;
       if (patch.amount !== undefined) tx.amount = Number(patch.amount);
       if (patch.category !== undefined) tx.category = patch.category;
       if (patch.description !== undefined) tx.description = patch.description;
+      if (patch.cardInvoiceId !== undefined) {
+        tx.cardInvoiceId = patch.cardInvoiceId;
+        if (patch.cardInvoiceId) {
+          tx.subscriptionId = null;
+          tx.savingsGoalId = null;
+        }
+      }
       if (patch.savingsGoalId !== undefined) {
         tx.savingsGoalId = patch.savingsGoalId;
-        if (patch.savingsGoalId) tx.subscriptionId = null;
+        if (patch.savingsGoalId) {
+          tx.subscriptionId = null;
+          tx.cardInvoiceId = null;
+        }
       }
       if (patch.subscriptionId !== undefined) {
         tx.subscriptionId = patch.subscriptionId;
-        if (patch.subscriptionId) tx.savingsGoalId = null;
+        if (patch.subscriptionId) {
+          tx.savingsGoalId = null;
+          tx.cardInvoiceId = null;
+        }
       }
       if (patch.occurredAt !== undefined) tx.occurredAt = patch.occurredAt;
 
+      nextInvoiceId = tx.cardInvoiceId ?? null;
       const nextGoalId = tx.savingsGoalId ?? null;
       const prevDelta = goalDeltaForTransaction(prevType, prevAmount, prevGoalId);
       const nextDelta = goalDeltaForTransaction(tx.type, tx.amount, nextGoalId);
@@ -997,8 +1068,13 @@ export async function updateTransaction(
         }
       }
 
-      return tx;
+      return { ...tx };
     });
+    if (prevInvoiceId) await recalculateCardInvoicePaid(userId, prevInvoiceId);
+    if (nextInvoiceId && nextInvoiceId !== prevInvoiceId) {
+      await recalculateCardInvoicePaid(userId, nextInvoiceId);
+    }
+    return updated;
   }
 
   const supabase = await getDb();
@@ -1016,13 +1092,26 @@ export async function updateTransaction(
   if (patch.amount !== undefined) payload.amount = patch.amount;
   if (patch.category !== undefined) payload.category = patch.category;
   if (patch.description !== undefined) payload.description = patch.description;
+  if (patch.cardInvoiceId !== undefined) {
+    payload.card_invoice_id = patch.cardInvoiceId;
+    if (patch.cardInvoiceId) {
+      payload.subscription_id = null;
+      payload.savings_goal_id = null;
+    }
+  }
   if (patch.savingsGoalId !== undefined) {
     payload.savings_goal_id = patch.savingsGoalId;
-    if (patch.savingsGoalId) payload.subscription_id = null;
+    if (patch.savingsGoalId) {
+      payload.subscription_id = null;
+      payload.card_invoice_id = null;
+    }
   }
   if (patch.subscriptionId !== undefined) {
     payload.subscription_id = patch.subscriptionId;
-    if (patch.subscriptionId) payload.savings_goal_id = null;
+    if (patch.subscriptionId) {
+      payload.savings_goal_id = null;
+      payload.card_invoice_id = null;
+    }
   }
   if (patch.occurredAt !== undefined) payload.occurred_at = patch.occurredAt;
 
@@ -1053,6 +1142,13 @@ export async function updateTransaction(
     }
   }
 
+  const prevInvoiceId: string | null = existing.card_invoice_id ?? null;
+  const nextInvoiceId: string | null = data.card_invoice_id ?? null;
+  if (prevInvoiceId) await recalculateCardInvoicePaid(userId, prevInvoiceId);
+  if (nextInvoiceId && nextInvoiceId !== prevInvoiceId) {
+    await recalculateCardInvoicePaid(userId, nextInvoiceId);
+  }
+
   return {
     id: data.id,
     userId: data.user_id,
@@ -1063,6 +1159,7 @@ export async function updateTransaction(
     description: data.description,
     subscriptionId: data.subscription_id ?? null,
     savingsGoalId: data.savings_goal_id ?? null,
+    cardInvoiceId: data.card_invoice_id ?? null,
     occurredAt: data.occurred_at,
     createdAt: data.created_at,
   };
@@ -1073,6 +1170,7 @@ export async function deleteTransaction(
   id: string
 ): Promise<void> {
   if (isLocalMode(userId)) {
+    let linkedInvoiceId: string | null = null;
     await updateLocalStore((store) => {
       const existing = store.transactions.find((t) => t.id === id);
       if (existing?.savingsGoalId) {
@@ -1080,8 +1178,14 @@ export async function deleteTransaction(
         const g = store.savingsGoals.find((item) => item.id === existing.savingsGoalId);
         if (g) g.currentAmount = Math.max(0, Number(g.currentAmount) - delta);
       }
+      if (existing?.cardInvoiceId) {
+        linkedInvoiceId = existing.cardInvoiceId;
+      }
       store.transactions = store.transactions.filter((t) => t.id !== id);
     });
+    if (linkedInvoiceId) {
+      await recalculateCardInvoicePaid(userId, linkedInvoiceId);
+    }
     return;
   }
   const supabase = await getDb();
@@ -1099,6 +1203,9 @@ export async function deleteTransaction(
       existing.savings_goal_id
     );
     await applySavingsGoalDelta(userId, existing.savings_goal_id, -delta);
+  }
+  if (existing?.card_invoice_id) {
+    await recalculateCardInvoicePaid(userId, existing.card_invoice_id);
   }
 }
 
@@ -1595,8 +1702,21 @@ export async function deleteCreditCard(
 ): Promise<void> {
   if (isLocalMode(userId)) {
     await updateLocalStore((store) => {
+      const removedInvoiceIds = new Set(
+        (store.cardInvoices ?? [])
+          .filter((inv) => inv.cardId === id)
+          .map((inv) => inv.id)
+      );
       store.creditCards = (store.creditCards ?? []).filter((c) => c.id !== id);
       store.cardInvoices = (store.cardInvoices ?? []).filter((inv) => inv.cardId !== id);
+      store.cardInvoiceItems = (store.cardInvoiceItems ?? []).filter(
+        (item) => item.cardId !== id
+      );
+      for (const tx of store.transactions) {
+        if (tx.cardInvoiceId && removedInvoiceIds.has(tx.cardInvoiceId)) {
+          tx.cardInvoiceId = null;
+        }
+      }
     });
     return;
   }
@@ -1604,61 +1724,397 @@ export async function deleteCreditCard(
   await supabase.from("credit_cards").delete().eq("id", id).eq("user_id", userId);
 }
 
-export async function upsertCardInvoice(
+function mapCardInvoiceRow(data: Record<string, unknown>): CardInvoice {
+  const amount = Number(data.amount ?? 0);
+  const manualAmount = Number(data.manual_amount ?? amount);
+  const paid = Boolean(data.paid);
+  const paidAmount = Number(data.paid_amount ?? (paid ? amount : 0));
+  return {
+    id: String(data.id),
+    userId: String(data.user_id),
+    cardId: String(data.card_id),
+    monthKey: String(data.month_key),
+    amount,
+    manualAmount,
+    paidAmount,
+    paid,
+    updatedAt: String(data.updated_at),
+  };
+}
+
+function mapCardInvoiceItemRow(data: Record<string, unknown>): CardInvoiceItem {
+  return {
+    id: String(data.id),
+    userId: String(data.user_id),
+    cardId: String(data.card_id),
+    monthKey: String(data.month_key),
+    installmentGroupId:
+      typeof data.installment_group_id === "string"
+        ? data.installment_group_id
+        : null,
+    installmentNumber: Number(data.installment_number ?? 1),
+    installmentTotal: Number(data.installment_total ?? 1),
+    amount: Number(data.amount ?? 0),
+    category: String(data.category ?? "Outros"),
+    description: String(data.description ?? ""),
+    purchasedAt: String(data.purchased_at),
+    createdAt: String(data.created_at),
+  };
+}
+
+export async function recalculateCardInvoicePaid(
+  userId: string,
+  invoiceId: string
+): Promise<CardInvoice | null> {
+  const now = new Date().toISOString();
+  if (isLocalMode(userId)) {
+    return updateLocalStore((store) => {
+      const inv = (store.cardInvoices ?? []).find((i) => i.id === invoiceId);
+      if (!inv) return null;
+      const paidSum = Number(
+        store.transactions
+          .filter((t) => t.cardInvoiceId === invoiceId && t.type === "expense")
+          .reduce((s, t) => s + Number(t.amount), 0)
+          .toFixed(2)
+      );
+      inv.paidAmount = paidSum;
+      inv.paid = paidSum > 0 && inv.amount > 0 && paidSum >= inv.amount - 0.005;
+      inv.updatedAt = now;
+      return { ...inv };
+    });
+  }
+
+  const supabase = await getDb();
+  const [{ data: inv }, { data: txs }] = await Promise.all([
+    supabase
+      .from("card_invoices")
+      .select("*")
+      .eq("id", invoiceId)
+      .eq("user_id", userId)
+      .maybeSingle(),
+    supabase
+      .from("transactions")
+      .select("amount, type")
+      .eq("card_invoice_id", invoiceId)
+      .eq("user_id", userId),
+  ]);
+  if (!inv) return null;
+  const paidSum = Number(
+    (txs ?? [])
+      .filter((t) => t.type === "expense")
+      .reduce((s, t) => s + Number(t.amount ?? 0), 0)
+      .toFixed(2)
+  );
+  const amount = Number(inv.amount ?? 0);
+  const paid = paidSum > 0 && amount > 0 && paidSum >= amount - 0.005;
+  const { data: updated, error } = await supabase
+    .from("card_invoices")
+    .update({ paid_amount: paidSum, paid, updated_at: now })
+    .eq("id", invoiceId)
+    .eq("user_id", userId)
+    .select("*")
+    .single();
+  if (error || !updated) return null;
+  return mapCardInvoiceRow(updated);
+}
+
+export async function recalculateCardInvoiceTotal(
   userId: string,
   cardId: string,
-  monthKey: string,
-  input: { amount?: number; paid?: boolean }
+  monthKey: string
 ): Promise<CardInvoice> {
   const now = new Date().toISOString();
   if (isLocalMode(userId)) {
     return updateLocalStore((store) => {
       if (!store.cardInvoices) store.cardInvoices = [];
+      if (!store.cardInvoiceItems) store.cardInvoiceItems = [];
+      const itemsSum = Number(
+        store.cardInvoiceItems
+          .filter((i) => i.cardId === cardId && i.monthKey === monthKey)
+          .reduce((s, i) => s + Number(i.amount), 0)
+          .toFixed(2)
+      );
       const existing = store.cardInvoices.find(
         (inv) => inv.cardId === cardId && inv.monthKey === monthKey
       );
+      const manualAmount = existing ? Number(existing.manualAmount ?? 0) : 0;
+      const nextAmount = Number(Math.max(0, itemsSum + manualAmount).toFixed(2));
       if (existing) {
-        if (input.amount !== undefined) existing.amount = Math.max(0, Number(input.amount));
-        if (input.paid !== undefined) existing.paid = input.paid;
+        existing.amount = nextAmount;
+        if (existing.paidAmount > 0) {
+          existing.paid = nextAmount > 0 && existing.paidAmount >= nextAmount - 0.005;
+        } else if (nextAmount === 0) {
+          existing.paid = false;
+        }
         existing.updatedAt = now;
-        return existing;
+        return { ...existing };
       }
       const created: CardInvoice = {
         id: crypto.randomUUID(),
         userId,
         cardId,
         monthKey,
-        amount: Math.max(0, Number(input.amount ?? 0)),
-        paid: Boolean(input.paid ?? false),
+        amount: nextAmount,
+        manualAmount: 0,
+        paidAmount: 0,
+        paid: false,
         updatedAt: now,
       };
       store.cardInvoices.push(created);
-      return created;
+      return { ...created };
     });
   }
-  const supabase = await getDb();
-  let amount: number;
-  let paid: boolean;
 
-  // Quando ambos os campos vêm preenchidos, pula o SELECT extra e vai direto para um único upsert
-  if (input.amount !== undefined && input.paid !== undefined) {
-    amount = Math.max(0, Number(input.amount));
-    paid = input.paid;
-  } else {
-    const { data: existing } = await supabase
+  const supabase = await getDb();
+  const [{ data: existing }, { data: items }] = await Promise.all([
+    supabase
       .from("card_invoices")
-      .select("amount, paid")
+      .select("*")
       .eq("card_id", cardId)
       .eq("month_key", monthKey)
       .eq("user_id", userId)
-      .maybeSingle();
+      .maybeSingle(),
+    supabase
+      .from("card_invoice_items")
+      .select("amount")
+      .eq("card_id", cardId)
+      .eq("month_key", monthKey)
+      .eq("user_id", userId),
+  ]);
 
-    amount =
-      input.amount !== undefined
-        ? Math.max(0, Number(input.amount))
-        : Number(existing?.amount ?? 0);
-    paid =
-      input.paid !== undefined ? input.paid : Boolean(existing?.paid ?? false);
+  const itemsSum = Number(
+    (items ?? [])
+      .reduce((s, i) => s + Number(i.amount ?? 0), 0)
+      .toFixed(2)
+  );
+  const manualAmount = existing ? Number(existing.manual_amount ?? 0) : 0;
+  const paidAmount = existing ? Number(existing.paid_amount ?? 0) : 0;
+  const nextAmount = Number(Math.max(0, itemsSum + manualAmount).toFixed(2));
+  let nextPaid = existing ? Boolean(existing.paid) : false;
+  if (paidAmount > 0) {
+    nextPaid = nextAmount > 0 && paidAmount >= nextAmount - 0.005;
+  } else if (nextAmount === 0) {
+    nextPaid = false;
+  }
+
+  const { data, error } = await supabase
+    .from("card_invoices")
+    .upsert(
+      {
+        user_id: userId,
+        card_id: cardId,
+        month_key: monthKey,
+        amount: nextAmount,
+        manual_amount: manualAmount,
+        paid_amount: paidAmount,
+        paid: nextPaid,
+        updated_at: now,
+      },
+      { onConflict: "card_id,month_key" }
+    )
+    .select("*")
+    .single();
+  if (error) throw error;
+  return mapCardInvoiceRow(data);
+}
+
+export async function upsertCardInvoice(
+  userId: string,
+  cardId: string,
+  monthKey: string,
+  input: {
+    amount?: number;
+    manualAmount?: number;
+    paid?: boolean;
+    payAmount?: number;
+    paidAt?: string;
+    recordTransaction?: boolean;
+  }
+): Promise<CardInvoice> {
+  const now = new Date().toISOString();
+
+  if (isLocalMode(userId)) {
+    let txToCreate: {
+      scope: FinanceScope;
+      amount: number;
+      description: string;
+      invoiceId: string;
+      occurredAt: string;
+    } | null = null;
+
+    const result = await updateLocalStore((store) => {
+      if (!store.cardInvoices) store.cardInvoices = [];
+      if (!store.cardInvoiceItems) store.cardInvoiceItems = [];
+      const card = (store.creditCards ?? []).find((c) => c.id === cardId);
+      const itemsSum = Number(
+        store.cardInvoiceItems
+          .filter((i) => i.cardId === cardId && i.monthKey === monthKey)
+          .reduce((s, i) => s + Number(i.amount), 0)
+          .toFixed(2)
+      );
+
+      let existing = store.cardInvoices.find(
+        (inv) => inv.cardId === cardId && inv.monthKey === monthKey
+      );
+      if (!existing) {
+        existing = {
+          id: crypto.randomUUID(),
+          userId,
+          cardId,
+          monthKey,
+          amount: itemsSum,
+          manualAmount: 0,
+          paidAmount: 0,
+          paid: false,
+          updatedAt: now,
+        };
+        store.cardInvoices.push(existing);
+      }
+
+      if (input.manualAmount !== undefined) {
+        existing.manualAmount = Number(Number(input.manualAmount).toFixed(2));
+        existing.amount = Number(Math.max(0, itemsSum + existing.manualAmount).toFixed(2));
+      } else if (input.amount !== undefined) {
+        const targetAmount = Math.max(0, Number(input.amount));
+        existing.manualAmount = Number((targetAmount - itemsSum).toFixed(2));
+        existing.amount = Number(targetAmount.toFixed(2));
+      }
+
+      if (input.paid === false) {
+        // Reabrir fatura: remove pagamentos vinculados no extrato
+        store.transactions = store.transactions.filter(
+          (t) => t.cardInvoiceId !== existing!.id
+        );
+        existing.paidAmount = 0;
+        existing.paid = false;
+      } else if (
+        input.paid === true ||
+        (typeof input.payAmount === "number" && input.payAmount > 0)
+      ) {
+        const remaining = Math.max(0, Number((existing.amount - existing.paidAmount).toFixed(2)));
+        const paymentVal =
+          typeof input.payAmount === "number"
+            ? Math.max(0, Number(input.payAmount))
+            : remaining > 0
+              ? remaining
+              : existing.amount;
+
+        if (paymentVal > 0) {
+          existing.paidAmount = Number((existing.paidAmount + paymentVal).toFixed(2));
+        }
+        existing.paid =
+          existing.amount > 0
+            ? existing.paidAmount >= existing.amount - 0.005
+            : Boolean(input.paid);
+
+        if (input.recordTransaction && paymentVal > 0) {
+          txToCreate = {
+            scope: card?.scope ?? "personal",
+            amount: paymentVal,
+            description: `Pagamento fatura ${card?.name ?? "Cartão"} (${formatMonthKeyShort(monthKey)})`,
+            invoiceId: existing.id,
+            occurredAt: input.paidAt ?? now,
+          };
+        }
+      }
+
+      existing.updatedAt = now;
+      return { ...existing };
+    });
+
+    if (txToCreate) {
+      const txPayload = txToCreate as {
+        scope: FinanceScope;
+        amount: number;
+        description: string;
+        invoiceId: string;
+        occurredAt: string;
+      };
+      await createTransaction(userId, {
+        scope: txPayload.scope,
+        type: "expense",
+        amount: txPayload.amount,
+        category: "Cartão de crédito",
+        description: txPayload.description,
+        cardInvoiceId: txPayload.invoiceId,
+        occurredAt: txPayload.occurredAt,
+        skipInvoiceSync: true,
+      });
+    }
+
+    return result;
+  }
+
+  const supabase = await getDb();
+  const [{ data: existing }, { data: items }, { data: card }] = await Promise.all([
+    supabase
+      .from("card_invoices")
+      .select("*")
+      .eq("card_id", cardId)
+      .eq("month_key", monthKey)
+      .eq("user_id", userId)
+      .maybeSingle(),
+    supabase
+      .from("card_invoice_items")
+      .select("amount")
+      .eq("card_id", cardId)
+      .eq("month_key", monthKey)
+      .eq("user_id", userId),
+    supabase
+      .from("credit_cards")
+      .select("name, scope")
+      .eq("id", cardId)
+      .eq("user_id", userId)
+      .maybeSingle(),
+  ]);
+
+  const itemsSum = Number(
+    (items ?? []).reduce((s, i) => s + Number(i.amount ?? 0), 0).toFixed(2)
+  );
+  let manualAmount = existing ? Number(existing.manual_amount ?? 0) : 0;
+  let amount = existing ? Number(existing.amount ?? itemsSum) : itemsSum;
+  let paidAmount = existing ? Number(existing.paid_amount ?? (existing.paid ? amount : 0)) : 0;
+  let paid = existing ? Boolean(existing.paid) : false;
+
+  if (input.manualAmount !== undefined) {
+    manualAmount = Number(Number(input.manualAmount).toFixed(2));
+    amount = Number(Math.max(0, itemsSum + manualAmount).toFixed(2));
+  } else if (input.amount !== undefined) {
+    amount = Number(Math.max(0, Number(input.amount)).toFixed(2));
+    manualAmount = Number((amount - itemsSum).toFixed(2));
+  }
+
+  let paymentToRecord = 0;
+
+  if (input.paid === false) {
+    if (existing?.id) {
+      await supabase
+        .from("transactions")
+        .delete()
+        .eq("card_invoice_id", existing.id)
+        .eq("user_id", userId);
+    }
+    paidAmount = 0;
+    paid = false;
+  } else if (
+    input.paid === true ||
+    (typeof input.payAmount === "number" && input.payAmount > 0)
+  ) {
+    const remaining = Math.max(0, Number((amount - paidAmount).toFixed(2)));
+    const paymentVal =
+      typeof input.payAmount === "number"
+        ? Math.max(0, Number(input.payAmount))
+        : remaining > 0
+          ? remaining
+          : amount;
+
+    if (paymentVal > 0) {
+      paidAmount = Number((paidAmount + paymentVal).toFixed(2));
+    }
+    paid = amount > 0 ? paidAmount >= amount - 0.005 : Boolean(input.paid);
+    if (input.recordTransaction && paymentVal > 0) {
+      paymentToRecord = paymentVal;
+    }
   }
 
   const { data, error } = await supabase
@@ -1669,6 +2125,8 @@ export async function upsertCardInvoice(
         card_id: cardId,
         month_key: monthKey,
         amount,
+        manual_amount: manualAmount,
+        paid_amount: paidAmount,
         paid,
         updated_at: now,
       },
@@ -1677,15 +2135,300 @@ export async function upsertCardInvoice(
     .select("*")
     .single();
   if (error) throw error;
-  return {
-    id: data.id,
-    userId: data.user_id,
-    cardId: data.card_id,
-    monthKey: data.month_key,
-    amount: Number(data.amount),
-    paid: Boolean(data.paid),
-    updatedAt: data.updated_at,
-  };
+
+  const saved = mapCardInvoiceRow(data);
+
+  if (paymentToRecord > 0) {
+    await createTransaction(userId, {
+      scope: card?.scope === "business" ? "business" : "personal",
+      type: "expense",
+      amount: paymentToRecord,
+      category: "Cartão de crédito",
+      description: `Pagamento fatura ${card?.name ?? "Cartão"} (${formatMonthKeyShort(monthKey)})`,
+      cardInvoiceId: saved.id,
+      occurredAt: input.paidAt ?? now,
+      skipInvoiceSync: true,
+    });
+  }
+
+  return saved;
+}
+
+export async function createCardInvoiceItems(
+  userId: string,
+  input: {
+    cardId: string;
+    description: string;
+    category?: string;
+    principalAmount: number;
+    installments?: number;
+    interestRate?: number;
+    interestMode?: InstallmentInterestMode;
+    firstMonthKey?: string;
+    purchasedAt?: string;
+  }
+): Promise<{
+  items: CardInvoiceItem[];
+  invoices: CardInvoice[];
+  plan: ReturnType<typeof calculateInstallmentPlan>;
+}> {
+  const now = new Date().toISOString();
+  const purchasedAt = input.purchasedAt ?? now;
+  const category = (input.category || "Outros").trim() || "Outros";
+  const description = input.description.trim();
+
+  const plan = calculateInstallmentPlan({
+    principalAmount: input.principalAmount,
+    installments: input.installments ?? 1,
+    interestRate: input.interestRate ?? 0,
+    interestMode: input.interestMode ?? "monthly",
+  });
+
+  let firstMonthKey = input.firstMonthKey?.trim();
+  if (!firstMonthKey) {
+    let closingDay = 1;
+    if (isLocalMode(userId)) {
+      const store = readLocalStore();
+      const card = (store.creditCards ?? []).find((c) => c.id === input.cardId);
+      closingDay = card?.closingDay ?? 1;
+    } else {
+      const supabase = await getDb();
+      const { data: card } = await supabase
+        .from("credit_cards")
+        .select("closing_day")
+        .eq("id", input.cardId)
+        .eq("user_id", userId)
+        .maybeSingle();
+      closingDay = card?.closing_day ?? 1;
+    }
+    firstMonthKey = resolveInvoiceMonthKey(purchasedAt, closingDay);
+  }
+
+  const groupId = plan.installments > 1 ? crypto.randomUUID() : null;
+  const affectedMonths: string[] = [];
+
+  if (isLocalMode(userId)) {
+    const createdItems = await updateLocalStore((store) => {
+      if (!store.cardInvoiceItems) store.cardInvoiceItems = [];
+      const batch: CardInvoiceItem[] = plan.installmentAmounts.map((amt, idx) => {
+        const mk = addMonthsToKey(firstMonthKey!, idx);
+        affectedMonths.push(mk);
+        return {
+          id: crypto.randomUUID(),
+          userId,
+          cardId: input.cardId,
+          monthKey: mk,
+          installmentGroupId: groupId,
+          installmentNumber: idx + 1,
+          installmentTotal: plan.installments,
+          amount: amt,
+          category,
+          description,
+          purchasedAt,
+          createdAt: now,
+        };
+      });
+      store.cardInvoiceItems.unshift(...batch);
+      return batch;
+    });
+
+    const invoices: CardInvoice[] = [];
+    for (const mk of affectedMonths) {
+      invoices.push(await recalculateCardInvoiceTotal(userId, input.cardId, mk));
+    }
+    await recordModulePresenceBonus(userId, "finances");
+    return { items: createdItems, invoices, plan };
+  }
+
+  const supabase = await getDb();
+  const rows = plan.installmentAmounts.map((amt, idx) => {
+    const mk = addMonthsToKey(firstMonthKey!, idx);
+    affectedMonths.push(mk);
+    return {
+      user_id: userId,
+      card_id: input.cardId,
+      month_key: mk,
+      installment_group_id: groupId,
+      installment_number: idx + 1,
+      installment_total: plan.installments,
+      amount: amt,
+      category,
+      description,
+      purchased_at: purchasedAt,
+    };
+  });
+
+  const { data, error } = await supabase
+    .from("card_invoice_items")
+    .insert(rows)
+    .select("*");
+  if (error) throw error;
+
+  const items = (data ?? []).map(mapCardInvoiceItemRow);
+  const invoices = await Promise.all(
+    affectedMonths.map((mk) =>
+      recalculateCardInvoiceTotal(userId, input.cardId, mk)
+    )
+  );
+  void recordModulePresenceBonus(userId, "finances").catch(() => {});
+  return { items, invoices, plan };
+}
+
+export async function updateCardInvoiceItem(
+  userId: string,
+  id: string,
+  patch: Partial<{
+    description: string;
+    category: string;
+    amount: number;
+    purchasedAt: string;
+    monthKey: string;
+  }>
+): Promise<{ item: CardInvoiceItem; invoices: CardInvoice[] } | null> {
+  if (isLocalMode(userId)) {
+    let cardId = "";
+    const months = new Set<string>();
+    const updated = await updateLocalStore((store) => {
+      const target = (store.cardInvoiceItems ?? []).find((i) => i.id === id);
+      if (!target) return null;
+      cardId = target.cardId;
+      months.add(target.monthKey);
+      if (patch.description !== undefined) target.description = patch.description.trim();
+      if (patch.category !== undefined) target.category = patch.category.trim() || "Outros";
+      if (patch.amount !== undefined) target.amount = Math.max(0.01, Number(patch.amount));
+      if (patch.purchasedAt !== undefined) target.purchasedAt = patch.purchasedAt;
+      if (patch.monthKey !== undefined) {
+        target.monthKey = patch.monthKey;
+        months.add(target.monthKey);
+      }
+      return { ...target };
+    });
+    if (!updated) return null;
+    const invoices: CardInvoice[] = [];
+    for (const mk of months) {
+      invoices.push(await recalculateCardInvoiceTotal(userId, cardId, mk));
+    }
+    return { item: updated, invoices };
+  }
+
+  const supabase = await getDb();
+  const { data: existing } = await supabase
+    .from("card_invoice_items")
+    .select("*")
+    .eq("id", id)
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (!existing) return null;
+
+  const payload: Record<string, unknown> = {};
+  if (patch.description !== undefined) payload.description = patch.description.trim();
+  if (patch.category !== undefined) payload.category = patch.category.trim() || "Outros";
+  if (patch.amount !== undefined) payload.amount = Math.max(0.01, Number(patch.amount));
+  if (patch.purchasedAt !== undefined) payload.purchased_at = patch.purchasedAt;
+  if (patch.monthKey !== undefined) payload.month_key = patch.monthKey;
+
+  const { data, error } = await supabase
+    .from("card_invoice_items")
+    .update(payload)
+    .eq("id", id)
+    .eq("user_id", userId)
+    .select("*")
+    .single();
+  if (error || !data) return null;
+
+  const item = mapCardInvoiceItemRow(data);
+  const months = new Set<string>([String(existing.month_key), item.monthKey]);
+  const invoices = await Promise.all(
+    Array.from(months).map((mk) =>
+      recalculateCardInvoiceTotal(userId, item.cardId, mk)
+    )
+  );
+  return { item, invoices };
+}
+
+export async function deleteCardInvoiceItem(
+  userId: string,
+  id: string,
+  scope: "single" | "future" | "all" = "single"
+): Promise<{ deletedCount: number; invoices: CardInvoice[] }> {
+  if (isLocalMode(userId)) {
+    let cardId = "";
+    const affectedMonths = new Set<string>();
+    let deletedCount = 0;
+
+    await updateLocalStore((store) => {
+      const items = store.cardInvoiceItems ?? [];
+      const target = items.find((i) => i.id === id);
+      if (!target) return;
+      cardId = target.cardId;
+      const toDelete = items.filter((i) => {
+        if (i.id === id) return true;
+        if (scope === "single" || !target.installmentGroupId) return false;
+        if (i.installmentGroupId !== target.installmentGroupId) return false;
+        if (scope === "all") return true;
+        return i.installmentNumber >= target.installmentNumber;
+      });
+      const deleteIds = new Set(toDelete.map((i) => i.id));
+      for (const d of toDelete) affectedMonths.add(d.monthKey);
+      deletedCount = deleteIds.size;
+      store.cardInvoiceItems = items.filter((i) => !deleteIds.has(i.id));
+    });
+
+    const invoices: CardInvoice[] = [];
+    if (cardId) {
+      for (const mk of affectedMonths) {
+        invoices.push(await recalculateCardInvoiceTotal(userId, cardId, mk));
+      }
+    }
+    return { deletedCount, invoices };
+  }
+
+  const supabase = await getDb();
+  const { data: target } = await supabase
+    .from("card_invoice_items")
+    .select("*")
+    .eq("id", id)
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (!target) return { deletedCount: 0, invoices: [] };
+
+  let toDeleteRows: Array<{ id: string; month_key: string }> = [
+    { id: String(target.id), month_key: String(target.month_key) },
+  ];
+
+  if (scope !== "single" && target.installment_group_id) {
+    let query = supabase
+      .from("card_invoice_items")
+      .select("id, month_key")
+      .eq("user_id", userId)
+      .eq("installment_group_id", target.installment_group_id);
+    if (scope === "future") {
+      query = query.gte("installment_number", target.installment_number);
+    }
+    const { data: groupRows } = await query;
+    if (groupRows && groupRows.length > 0) {
+      toDeleteRows = groupRows.map((r) => ({
+        id: String(r.id),
+        month_key: String(r.month_key),
+      }));
+    }
+  }
+
+  const ids = toDeleteRows.map((r) => r.id);
+  const affectedMonths = new Set(toDeleteRows.map((r) => r.month_key));
+
+  await supabase
+    .from("card_invoice_items")
+    .delete()
+    .in("id", ids)
+    .eq("user_id", userId);
+
+  const invoices = await Promise.all(
+    Array.from(affectedMonths).map((mk) =>
+      recalculateCardInvoiceTotal(userId, String(target.card_id), mk)
+    )
+  );
+  return { deletedCount: ids.length, invoices };
 }
 
 // --- Profile settings (Renda fixa e Metas) ---
@@ -2877,6 +3620,7 @@ export async function clearModuleRecords(
           const n = (store.creditCards ?? []).length;
           store.creditCards = [];
           store.cardInvoices = [];
+          store.cardInvoiceItems = [];
           return n;
         }
         case "tasks": {

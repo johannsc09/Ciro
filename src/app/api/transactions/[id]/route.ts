@@ -37,6 +37,12 @@ export async function PATCH(
         : typeof body.savingsGoalId === "string"
           ? body.savingsGoalId.trim() || null
           : undefined,
+    cardInvoiceId:
+      body.cardInvoiceId === null
+        ? null
+        : typeof body.cardInvoiceId === "string"
+          ? body.cardInvoiceId.trim() || null
+          : undefined,
     occurredAt:
       typeof body.occurredAt === "string" ? body.occurredAt : undefined,
   });

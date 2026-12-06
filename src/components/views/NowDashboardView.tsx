@@ -1678,6 +1678,11 @@ export function NowDashboardView() {
                                     {linkedGoal ? `: ${linkedGoal.name}` : ""}
                                   </span>
                                 )}
+                                {t.cardInvoiceId && (
+                                  <span className="rounded-md bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-secondary)]">
+                                    Fatura
+                                  </span>
+                                )}
                               </div>
                               <div className="text-[11px] text-[var(--ink-muted)]">
                                 {t.category} ·{" "}

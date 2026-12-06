@@ -20,6 +20,10 @@ export async function POST(req: NextRequest) {
       typeof body.savingsGoalId === "string" && body.savingsGoalId.trim()
         ? body.savingsGoalId.trim()
         : null,
+    cardInvoiceId:
+      typeof body.cardInvoiceId === "string" && body.cardInvoiceId.trim()
+        ? body.cardInvoiceId.trim()
+        : null,
     occurredAt: body.occurredAt,
   });
   return NextResponse.json(tx, { status: 201 });

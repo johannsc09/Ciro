@@ -100,6 +100,7 @@ export interface Transaction {
   description: string;
   subscriptionId?: string | null;
   savingsGoalId?: string | null;
+  cardInvoiceId?: string | null;
   occurredAt: string;
   createdAt: string;
 }
@@ -157,8 +158,25 @@ export interface CardInvoice {
   cardId: string;
   monthKey: string; // YYYY-MM
   amount: number;
+  manualAmount: number;
+  paidAmount: number;
   paid: boolean;
   updatedAt: string;
+}
+
+export interface CardInvoiceItem {
+  id: string;
+  userId: string;
+  cardId: string;
+  monthKey: string; // YYYY-MM
+  installmentGroupId?: string | null;
+  installmentNumber: number;
+  installmentTotal: number;
+  amount: number;
+  category: string;
+  description: string;
+  purchasedAt: string;
+  createdAt: string;
 }
 
 export interface Habit {
@@ -445,6 +463,7 @@ export interface OverviewPayload {
   billPayments: BillPayment[];
   creditCards: CreditCard[];
   cardInvoices: CardInvoice[];
+  cardInvoiceItems: CardInvoiceItem[];
   habits: HabitWithStats[];
   tasks: TaskItem[];
   reminders: ReminderItem[];

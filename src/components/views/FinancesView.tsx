@@ -41,6 +41,13 @@ import {
   type ChartSeriesPoint,
 } from "@/components/finances/FinanceCharts";
 import { CreditCardsPanel } from "@/components/finances/CreditCardsPanel";
+import {
+  addMonthsToKey,
+  calculateInstallmentPlan,
+  formatMonthKeyShort,
+  resolveInvoiceMonthKey,
+  type InstallmentInterestMode,
+} from "@/lib/finances/card-math";
 import { EditorModal } from "@/components/ui/EditorModal";
 import { CollapsibleCreatePanel } from "@/components/ui/CollapsibleCreatePanel";
 
@@ -105,14 +112,21 @@ export function FinancesView() {
 
   // Lançamentos: criar (expansível) e editar (modal isolado)
   type TxFormKind = "expense" | "income" | "goal_deposit" | "goal_withdraw";
+  type CreateTxFormKind = TxFormKind | "card_purchase";
   const [createTxOpen, setCreateTxOpen] = useState(false);
-  const [txKind, setTxKind] = useState<TxFormKind>("expense");
+  const [txKind, setTxKind] = useState<CreateTxFormKind>("expense");
   const [txScope, setTxScope] = useState<FinanceScope>("personal");
   const [txAmount, setTxAmount] = useState("");
   const [txCategory, setTxCategory] = useState("Alimentação");
   const [txDesc, setTxDesc] = useState("");
   const [txSubscriptionId, setTxSubscriptionId] = useState("");
   const [txSavingsGoalId, setTxSavingsGoalId] = useState("");
+  const [txCardId, setTxCardId] = useState("");
+  const [txCardMonthKey, setTxCardMonthKey] = useState(todayDateKey.slice(0, 7));
+  const [txCardInstallments, setTxCardInstallments] = useState("1");
+  const [txCardInterestRate, setTxCardInterestRate] = useState("0");
+  const [txCardInterestMode, setTxCardInterestMode] =
+    useState<InstallmentInterestMode>("monthly");
   const [txDate, setTxDate] = useState(todayDateKey);
   const [txSearch, setTxSearch] = useState("");
   const [txTypeFilter, setTxTypeFilter] = useState<"all" | TransactionType | "goals">("all");
@@ -354,14 +368,6 @@ export function FinancesView() {
       return sum + Math.max(planned, spent);
     }, 0);
 
-    const unlinkedPeriodExpense = periodTransactions
-      .filter(
-        (t) =>
-          t.type === "expense" &&
-          (!t.subscriptionId || !activeBillIdSet.has(t.subscriptionId))
-      )
-      .reduce((s, t) => s + t.amount, 0);
-
     const paidBillIds = new Set(
       billPayments
         .filter((bp) => bp.monthKey === selectedMonthKey && bp.paid)
@@ -386,12 +392,47 @@ export function FinancesView() {
     }, 0);
 
     const scopedCardIds = new Set(scopedCards.map((c) => c.id));
-    const cardsMonthTotal = cardInvoices
+    const cardsById = new Map((data?.creditCards ?? []).map((c) => [c.id, c]));
+    const invoicesById = new Map(cardInvoices.map((inv) => [inv.id, inv]));
+    const scopedMonthInvoices = cardInvoices.filter(
+      (inv) =>
+        inv.monthKey === selectedMonthKey && scopedCardIds.has(inv.cardId)
+    );
+    const scopedMonthInvoiceIdSet = new Set(
+      scopedMonthInvoices.map((inv) => inv.id)
+    );
+    const linkedPaidByInvoiceId = new Map<string, number>();
+    for (const t of periodTransactions) {
+      if (t.type !== "expense" || !t.cardInvoiceId) continue;
+      if (!scopedMonthInvoiceIdSet.has(t.cardInvoiceId)) continue;
+      linkedPaidByInvoiceId.set(
+        t.cardInvoiceId,
+        (linkedPaidByInvoiceId.get(t.cardInvoiceId) ?? 0) + t.amount
+      );
+    }
+
+    const cardsMonthTotal = scopedMonthInvoices.reduce(
+      (sum, inv) => sum + inv.amount,
+      0
+    );
+    // Custo efetivo dos cartões no mês: evita contar em dobro quando o pagamento da fatura é lançado no extrato
+    const cardsMonthEffective = scopedMonthInvoices.reduce((sum, inv) => {
+      const paidTx = linkedPaidByInvoiceId.get(inv.id) ?? 0;
+      return sum + Math.max(inv.amount, paidTx);
+    }, 0);
+
+    const unlinkedPeriodExpense = periodTransactions
       .filter(
-        (inv) =>
-          inv.monthKey === selectedMonthKey && scopedCardIds.has(inv.cardId)
+        (t) =>
+          t.type === "expense" &&
+          (!t.subscriptionId || !activeBillIdSet.has(t.subscriptionId)) &&
+          !(
+            periodMode === "monthly" &&
+            t.cardInvoiceId &&
+            scopedMonthInvoiceIdSet.has(t.cardInvoiceId)
+          )
       )
-      .reduce((sum, inv) => sum + inv.amount, 0);
+      .reduce((s, t) => s + t.amount, 0);
 
     const periodFixedIncome =
       periodMode === "yearly"
@@ -399,7 +440,7 @@ export function FinancesView() {
         : periodMode === "monthly"
           ? fixedMonthlyIncome
           : 0;
-    const periodCards = periodMode === "monthly" ? cardsMonthTotal : 0;
+    const periodCards = periodMode === "monthly" ? cardsMonthEffective : 0;
 
     const goalsById = new Map((data?.savingsGoals ?? []).map((g) => [g.id, g]));
     const txGoalDeposit = periodTransactions
@@ -427,6 +468,8 @@ export function FinancesView() {
       txGoalDeposit,
       txGoalWithdraw,
       goalsById,
+      cardsById,
+      invoicesById,
       unlinkedPeriodExpense,
       billsMonthlyTotal,
       billsMonthlyEffective,
@@ -434,6 +477,7 @@ export function FinancesView() {
       activeBillsCount: activeBills.length,
       billsPendingAmount,
       cardsMonthTotal,
+      cardsMonthEffective,
       totalInflow,
       totalOutflow,
       projectedLeftover,
@@ -445,6 +489,7 @@ export function FinancesView() {
   }, [
     data?.subscriptions,
     data?.savingsGoals,
+    data?.creditCards,
     periodTransactions,
     scopedTransactions,
     scopedBills,
@@ -520,16 +565,49 @@ export function FinancesView() {
     fixedMonthlyIncome,
   ]);
 
-  // Categorias (Donut) - exclui depósitos em metas para não misturar reserva com gasto comum
-  const categorySlices = useMemo<CategorySlice[]>(() => {
+  // Categorias (Donut) - exclui depósitos em metas e pagamentos de fatura, incluindo as categorias reais das compras no cartão
+  const { categorySlices, categoryTotal } = useMemo(() => {
     const map = new Map<string, number>();
     for (const t of periodTransactions) {
-      if (t.type !== "expense" || t.savingsGoalId) continue;
+      if (t.type !== "expense" || t.savingsGoalId || t.cardInvoiceId) continue;
       map.set(t.category, (map.get(t.category) ?? 0) + t.amount);
     }
+
+    const scopedCardIdSet = new Set(scopedCards.map((c) => c.id));
+    const cardItems = data?.cardInvoiceItems ?? [];
+    for (const it of cardItems) {
+      if (!scopedCardIdSet.has(it.cardId)) continue;
+      const inPeriod =
+        periodMode === "monthly"
+          ? it.monthKey === selectedMonthKey
+          : periodMode === "yearly"
+            ? it.monthKey.startsWith(String(selectedYear))
+            : toDateKeyBR(it.purchasedAt) === selectedDay;
+      if (!inPeriod) continue;
+      map.set(it.category, (map.get(it.category) ?? 0) + it.amount);
+    }
+
+    if (periodMode === "monthly" || periodMode === "yearly") {
+      for (const inv of cardInvoices) {
+        if (!scopedCardIdSet.has(inv.cardId)) continue;
+        const inPeriod =
+          periodMode === "monthly"
+            ? inv.monthKey === selectedMonthKey
+            : inv.monthKey.startsWith(String(selectedYear));
+        if (!inPeriod) continue;
+        const manualVal = Number(inv.manualAmount ?? 0);
+        if (manualVal > 0) {
+          map.set(
+            "Cartão de crédito",
+            (map.get("Cartão de crédito") ?? 0) + manualVal
+          );
+        }
+      }
+    }
+
     const total = Array.from(map.values()).reduce((s, v) => s + v, 0);
-    if (total <= 0) return [];
-    return Array.from(map.entries())
+    if (total <= 0) return { categorySlices: [] as CategorySlice[], categoryTotal: 0 };
+    const slices: CategorySlice[] = Array.from(map.entries())
       .sort((a, b) => b[1] - a[1])
       .slice(0, 6)
       .map(([category, amount]) => ({
@@ -537,7 +615,17 @@ export function FinancesView() {
         amount,
         pct: Math.max(1, Math.round((amount / total) * 100)),
       }));
-  }, [periodTransactions]);
+    return { categorySlices: slices, categoryTotal: total };
+  }, [
+    periodTransactions,
+    scopedCards,
+    data?.cardInvoiceItems,
+    cardInvoices,
+    periodMode,
+    selectedMonthKey,
+    selectedYear,
+    selectedDay,
+  ]);
 
   // Filtro de pesquisa da lista de lançamentos
   const filteredTransactions = useMemo(() => {
@@ -597,12 +685,60 @@ export function FinancesView() {
     }
   };
 
+  const txCardPreview = useMemo(() => {
+    if (txKind !== "card_purchase") return null;
+    const principal = Number(txAmount.replace(",", ".")) || 0;
+    const installments = Math.min(24, Math.max(1, Number(txCardInstallments) || 1));
+    const interestRate = Number(txCardInterestRate.replace(",", ".")) || 0;
+    if (principal <= 0) return null;
+    return calculateInstallmentPlan({
+      principalAmount: principal,
+      installments,
+      interestRate,
+      interestMode: txCardInterestMode,
+    });
+  }, [
+    txKind,
+    txAmount,
+    txCardInstallments,
+    txCardInterestRate,
+    txCardInterestMode,
+  ]);
+
   const handleCreateTx = async (e: React.FormEvent) => {
     e.preventDefault();
     const amount = Number(txAmount.replace(",", "."));
-    const isGoalTx = txKind === "goal_deposit" || txKind === "goal_withdraw";
     const cleanDesc = txDesc.trim();
     if (!amount || !cleanDesc) return;
+
+    if (txKind === "card_purchase") {
+      if (!txCardId) return;
+      const res = await fetch(`/api/cards/${txCardId}/items`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          description: cleanDesc,
+          category: txCategory.trim() || "Outros",
+          principalAmount: amount,
+          installments: Math.min(24, Math.max(1, Number(txCardInstallments) || 1)),
+          interestRate: Number(txCardInterestRate.replace(",", ".")) || 0,
+          interestMode: txCardInterestMode,
+          firstMonthKey: txCardMonthKey,
+          purchasedAt: `${txDate}T12:00:00-03:00`,
+        }),
+      });
+      if (res.ok) {
+        setTxAmount("");
+        setTxDesc("");
+        setTxCardInstallments("1");
+        setTxCardInterestRate("0");
+        setCreateTxOpen(false);
+        await refresh();
+      }
+      return;
+    }
+
+    const isGoalTx = txKind === "goal_deposit" || txKind === "goal_withdraw";
     if (isGoalTx && !txSavingsGoalId) return;
     const occurredAt = `${txDate}T12:00:00-03:00`;
     const txType: TransactionType =
@@ -1405,7 +1541,7 @@ export function FinancesView() {
               />
               <CategoryDonutChart
                 slices={categorySlices}
-                totalExpense={stats.txExpenseCommon}
+                totalExpense={categoryTotal}
               />
             </div>
 
@@ -1594,9 +1730,33 @@ export function FinancesView() {
                       id="tx-type"
                       value={txKind}
                       onChange={(e) => {
-                        const nextKind = e.target.value as TxFormKind;
+                        const nextKind = e.target.value as CreateTxFormKind;
                         setTxKind(nextKind);
-                        if (nextKind === "goal_deposit" || nextKind === "goal_withdraw") {
+                        if (nextKind === "card_purchase") {
+                          setTxSubscriptionId("");
+                          setTxSavingsGoalId("");
+                          if (txCategory === "Metas") setTxCategory("Alimentação");
+                          if (
+                            txDesc.startsWith("Depósito em ") ||
+                            txDesc.startsWith("Resgate de ")
+                          ) {
+                            setTxDesc("");
+                          }
+                          const availableCards = data?.creditCards ?? [];
+                          const chosen =
+                            availableCards.find((c) => c.id === txCardId) ??
+                            availableCards[0];
+                          if (chosen) {
+                            setTxCardId(chosen.id);
+                            setTxScope(chosen.scope);
+                            setTxCardMonthKey(
+                              resolveInvoiceMonthKey(txDate, chosen.closingDay)
+                            );
+                          }
+                        } else if (
+                          nextKind === "goal_deposit" ||
+                          nextKind === "goal_withdraw"
+                        ) {
                           setTxSubscriptionId("");
                           setTxCategory("Metas");
                           const availableGoals = data?.savingsGoals ?? [];
@@ -1616,7 +1776,9 @@ export function FinancesView() {
                           setTxSavingsGoalId("");
                           if (nextKind === "income") setTxSubscriptionId("");
                           if (txCategory === "Metas") {
-                            setTxCategory(nextKind === "income" ? "Salário" : "Alimentação");
+                            setTxCategory(
+                              nextKind === "income" ? "Salário" : "Alimentação"
+                            );
                           }
                           if (
                             txDesc.startsWith("Depósito em ") ||
@@ -1630,6 +1792,7 @@ export function FinancesView() {
                     >
                       <option value="expense">Despesa</option>
                       <option value="income">Receita</option>
+                      <option value="card_purchase">Compra no cartão</option>
                       <option value="goal_deposit">Depósito em meta</option>
                       <option value="goal_withdraw">Resgate de meta</option>
                     </select>
@@ -1727,8 +1890,9 @@ export function FinancesView() {
                   <button
                     type="submit"
                     disabled={
-                      (txKind === "goal_deposit" || txKind === "goal_withdraw") &&
-                      !txSavingsGoalId
+                      ((txKind === "goal_deposit" || txKind === "goal_withdraw") &&
+                        !txSavingsGoalId) ||
+                      (txKind === "card_purchase" && !txCardId)
                     }
                     className="flex min-h-[40px] w-full items-center justify-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:opacity-45"
                   >
@@ -1736,6 +1900,165 @@ export function FinancesView() {
                     <span>Adicionar</span>
                   </button>
                 </div>
+
+                {txKind === "card_purchase" && (
+                  <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
+                    {(data?.creditCards ?? []).length === 0 ? (
+                      <span className="text-xs text-[var(--clay-ink)]">
+                        Cadastre um cartão na aba &ldquo;Cartões e Faturas&rdquo; primeiro.
+                      </span>
+                    ) : (
+                      <>
+                        <div className="grid gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+                          <div className="flex min-w-0 flex-col gap-1">
+                            <label
+                              htmlFor="tx-card-link"
+                              className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                            >
+                              Cartão
+                            </label>
+                            <select
+                              id="tx-card-link"
+                              required
+                              value={txCardId}
+                              onChange={(e) => {
+                                const nextId = e.target.value;
+                                setTxCardId(nextId);
+                                const chosen = (data?.creditCards ?? []).find(
+                                  (c) => c.id === nextId
+                                );
+                                if (chosen) {
+                                  setTxScope(chosen.scope);
+                                  setTxCardMonthKey(
+                                    resolveInvoiceMonthKey(txDate, chosen.closingDay)
+                                  );
+                                }
+                              }}
+                              className="min-h-[36px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--ink-primary)]"
+                            >
+                              <option value="">Selecione um cartão</option>
+                              {(data?.creditCards ?? []).map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.name} ({c.brand})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="flex min-w-0 flex-col gap-1">
+                            <label
+                              htmlFor="tx-card-month"
+                              className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                            >
+                              1ª fatura
+                            </label>
+                            <select
+                              id="tx-card-month"
+                              value={txCardMonthKey}
+                              onChange={(e) => setTxCardMonthKey(e.target.value)}
+                              className="min-h-[36px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--ink-primary)]"
+                            >
+                              {Array.from({ length: 19 }, (_, idx) => {
+                                const mk = addMonthsToKey(selectedMonthKey, idx - 6);
+                                return (
+                                  <option key={mk} value={mk}>
+                                    {formatMonthKeyShort(mk)}
+                                  </option>
+                                );
+                              })}
+                            </select>
+                          </div>
+
+                          <div className="flex min-w-0 flex-col gap-1">
+                            <label
+                              htmlFor="tx-card-installments"
+                              className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                            >
+                              Parcelas
+                            </label>
+                            <select
+                              id="tx-card-installments"
+                              value={txCardInstallments}
+                              onChange={(e) => {
+                                setTxCardInstallments(e.target.value);
+                                if (e.target.value === "1") setTxCardInterestRate("0");
+                              }}
+                              className="min-h-[36px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--ink-primary)]"
+                            >
+                              {Array.from({ length: 24 }, (_, idx) => idx + 1).map(
+                                (n) => (
+                                  <option key={n} value={String(n)}>
+                                    {n === 1 ? "À vista (1x)" : `${n}x`}
+                                  </option>
+                                )
+                              )}
+                            </select>
+                          </div>
+
+                          {Number(txCardInstallments) > 1 && (
+                            <>
+                              <div className="flex min-w-0 flex-col gap-1">
+                                <label
+                                  htmlFor="tx-card-interest"
+                                  className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                                >
+                                  Juros (%)
+                                </label>
+                                <input
+                                  id="tx-card-interest"
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  placeholder="0"
+                                  value={txCardInterestRate}
+                                  onChange={(e) =>
+                                    setTxCardInterestRate(e.target.value)
+                                  }
+                                  className="min-h-[36px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--ink-primary)]"
+                                />
+                              </div>
+
+                              <div className="flex min-w-0 flex-col gap-1">
+                                <label
+                                  htmlFor="tx-card-interest-mode"
+                                  className="px-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
+                                >
+                                  Modo de juros
+                                </label>
+                                <select
+                                  id="tx-card-interest-mode"
+                                  value={txCardInterestMode}
+                                  onChange={(e) =>
+                                    setTxCardInterestMode(
+                                      e.target.value as InstallmentInterestMode
+                                    )
+                                  }
+                                  className="min-h-[36px] w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--ink-primary)]"
+                                >
+                                  <option value="monthly">% ao mês (Price)</option>
+                                  <option value="total">% total</option>
+                                </select>
+                              </div>
+                            </>
+                          )}
+                        </div>
+
+                        {txCardPreview && txCardPreview.installments > 1 && (
+                          <div className="text-[11px] tabular-nums text-[var(--ink-secondary)]">
+                            <strong className="text-[var(--ink-primary)]">
+                              {txCardPreview.installments}x de{" "}
+                              {formatBRL(txCardPreview.regularInstallmentAmount)}
+                            </strong>{" "}
+                            · Total final: {formatBRL(txCardPreview.totalAmount)}
+                            {txCardPreview.totalInterest > 0
+                              ? ` · Juros: +${formatBRL(txCardPreview.totalInterest)}`
+                              : " · Sem juros"}
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
 
                 {(txKind === "goal_deposit" || txKind === "goal_withdraw") && (
                   <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2">
@@ -1891,6 +2214,12 @@ export function FinancesView() {
                   const linkedGoal = t.savingsGoalId
                     ? stats.goalsById.get(t.savingsGoalId)
                     : undefined;
+                  const linkedInvoice = t.cardInvoiceId
+                    ? stats.invoicesById.get(t.cardInvoiceId)
+                    : undefined;
+                  const linkedCard = linkedInvoice
+                    ? stats.cardsById.get(linkedInvoice.cardId)
+                    : undefined;
                   return (
                     <div
                       key={t.id}
@@ -1909,6 +2238,15 @@ export function FinancesView() {
                               {linkedBill.kind === "budget"
                                 ? `Estimativa: ${linkedBill.name}`
                                 : `Conta: ${linkedBill.name}`}
+                            </span>
+                          )}
+                          {t.cardInvoiceId && (
+                            <span className="rounded-md bg-[var(--bg-subtle)] px-2 py-0.5 text-[10px] font-semibold text-[var(--ink-primary)]">
+                              Fatura
+                              {linkedCard ? `: ${linkedCard.name}` : ""}
+                              {linkedInvoice
+                                ? ` · ${formatMonthKeyShort(linkedInvoice.monthKey)}`
+                                : ""}
                             </span>
                           )}
                           {t.savingsGoalId && (
@@ -2341,6 +2679,7 @@ export function FinancesView() {
             <CreditCardsPanel
               cards={scopedCards}
               invoices={cardInvoices}
+              items={data?.cardInvoiceItems ?? []}
               selectedMonthKey={selectedMonthKey}
               onRefresh={refresh}
             />

@@ -22,7 +22,18 @@ export async function POST(
       {
         amount:
           body.amount !== undefined ? Number(body.amount) : undefined,
+        manualAmount:
+          body.manualAmount !== undefined
+            ? Number(body.manualAmount)
+            : undefined,
         paid: typeof body.paid === "boolean" ? body.paid : undefined,
+        payAmount:
+          body.payAmount !== undefined ? Number(body.payAmount) : undefined,
+        paidAt: typeof body.paidAt === "string" ? body.paidAt : undefined,
+        recordTransaction:
+          typeof body.recordTransaction === "boolean"
+            ? body.recordTransaction
+            : undefined,
       }
     );
     return NextResponse.json(invoice);

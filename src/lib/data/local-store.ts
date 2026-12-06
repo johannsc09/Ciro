@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import type {
   BillPayment,
   CardInvoice,
+  CardInvoiceItem,
   ChatMessage,
   CreditCard,
   Habit,
@@ -36,6 +37,7 @@ export interface LocalStoreData {
   billPayments: BillPayment[];
   creditCards: CreditCard[];
   cardInvoices: CardInvoice[];
+  cardInvoiceItems?: CardInvoiceItem[];
   habits: Habit[];
   habitLogs: HabitLog[];
   tasks: TaskItem[];
@@ -230,6 +232,7 @@ export function createSeedData(userId = LOCAL_DEMO_USER_ID): LocalStoreData {
     billPayments: [],
     creditCards: [],
     cardInvoices: [],
+    cardInvoiceItems: [],
     habits: [
       {
         id: habitWaterId,
@@ -557,7 +560,12 @@ export function readLocalStore(): LocalStoreData {
       },
       billPayments: parsed.billPayments ?? [],
       creditCards: parsed.creditCards ?? [],
-      cardInvoices: parsed.cardInvoices ?? [],
+      cardInvoices: (parsed.cardInvoices ?? []).map((inv) => ({
+        ...inv,
+        manualAmount: inv.manualAmount ?? inv.amount ?? 0,
+        paidAmount: inv.paidAmount ?? (inv.paid ? inv.amount ?? 0 : 0),
+      })),
+      cardInvoiceItems: parsed.cardInvoiceItems ?? [],
       resolutionBoards: parsed.resolutionBoards ?? [],
       resolutionNodes: parsed.resolutionNodes ?? [],
       resolutionEdges: parsed.resolutionEdges ?? [],

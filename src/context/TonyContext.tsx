@@ -173,7 +173,14 @@ interface TonyContextValue {
   saveCardInvoiceOptimistic: (
     cardId: string,
     monthKey: string,
-    payload: { amount?: number; paid?: boolean }
+    payload: {
+      amount?: number;
+      manualAmount?: number;
+      paid?: boolean;
+      payAmount?: number;
+      paidAt?: string;
+      recordTransaction?: boolean;
+    }
   ) => Promise<{ ok: boolean; error?: string; invoice?: CardInvoice }>;
   toggleResolutionNodeOptimistic: (
     nodeId: string,
@@ -1438,20 +1445,65 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
     async (
       cardId: string,
       monthKey: string,
-      payload: { amount?: number; paid?: boolean }
+      payload: {
+        amount?: number;
+        manualAmount?: number;
+        paid?: boolean;
+        payAmount?: number;
+        paidAt?: string;
+        recordTransaction?: boolean;
+      }
     ): Promise<{ ok: boolean; error?: string; invoice?: CardInvoice }> => {
       const now = new Date().toISOString();
       const previousInvoice = dataRef.current?.cardInvoices.find(
         (inv) => inv.cardId === cardId && inv.monthKey === monthKey
       );
+      const itemsSum = Number(
+        (dataRef.current?.cardInvoiceItems ?? [])
+          .filter((i) => i.cardId === cardId && i.monthKey === monthKey)
+          .reduce((s, i) => s + Number(i.amount), 0)
+          .toFixed(2)
+      );
+      const prevManual = Number(
+        previousInvoice?.manualAmount ?? (previousInvoice?.amount ?? 0) - itemsSum
+      );
+      const resolvedManual =
+        payload.manualAmount !== undefined
+          ? Number(Number(payload.manualAmount).toFixed(2))
+          : payload.amount !== undefined
+            ? Number((Math.max(0, Number(payload.amount)) - itemsSum).toFixed(2))
+            : prevManual;
       const resolvedAmount =
-        payload.amount !== undefined
-          ? Math.max(0, Number(payload.amount))
-          : Number(previousInvoice?.amount ?? 0);
-      const resolvedPaid =
-        payload.paid !== undefined
-          ? payload.paid
-          : Boolean(previousInvoice?.paid ?? false);
+        payload.manualAmount !== undefined
+          ? Number(Math.max(0, itemsSum + resolvedManual).toFixed(2))
+          : payload.amount !== undefined
+            ? Math.max(0, Number(payload.amount))
+            : Number(previousInvoice?.amount ?? itemsSum);
+
+      let resolvedPaidAmount = Number(
+        previousInvoice?.paidAmount ?? (previousInvoice?.paid ? resolvedAmount : 0)
+      );
+      let resolvedPaid = Boolean(previousInvoice?.paid ?? false);
+      if (payload.paid === false) {
+        resolvedPaidAmount = 0;
+        resolvedPaid = false;
+      } else if (
+        payload.paid === true ||
+        (typeof payload.payAmount === "number" && payload.payAmount > 0)
+      ) {
+        const remaining = Math.max(0, resolvedAmount - resolvedPaidAmount);
+        const addVal =
+          typeof payload.payAmount === "number"
+            ? Math.max(0, payload.payAmount)
+            : remaining > 0
+              ? remaining
+              : resolvedAmount;
+        resolvedPaidAmount = Number((resolvedPaidAmount + addVal).toFixed(2));
+        resolvedPaid =
+          resolvedAmount > 0
+            ? resolvedPaidAmount >= resolvedAmount - 0.005
+            : Boolean(payload.paid);
+      }
 
       setData((prev) => {
         if (!prev) return prev;
@@ -1465,6 +1517,8 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
                 ? {
                     ...inv,
                     amount: resolvedAmount,
+                    manualAmount: resolvedManual,
+                    paidAmount: resolvedPaidAmount,
                     paid: resolvedPaid,
                     updatedAt: now,
                   }
@@ -1478,6 +1532,8 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
                 cardId,
                 monthKey,
                 amount: resolvedAmount,
+                manualAmount: resolvedManual,
+                paidAmount: resolvedPaidAmount,
                 paid: resolvedPaid,
                 updatedAt: now,
               },
@@ -1489,11 +1545,9 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
         const res = await fetch(`/api/cards/${cardId}/invoice`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          // Envia amount e paid juntos para o servidor fazer um único upsert sem SELECT extra
           body: JSON.stringify({
             monthKey,
-            amount: resolvedAmount,
-            paid: resolvedPaid,
+            ...payload,
           }),
         });
         if (!res.ok) {
@@ -1519,6 +1573,9 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
               : [...prev.cardInvoices, saved],
           };
         });
+        if (payload.recordTransaction || payload.paid === false) {
+          void refresh();
+        }
         return { ok: true, invoice: saved };
       } catch (err) {
         setData((prev) => {
@@ -1549,7 +1606,7 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
         };
       }
     },
-    []
+    [refresh]
   );
 
   const toggleResolutionNodeOptimistic = useCallback(
@@ -1676,10 +1733,25 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
                   };
                 })
               : prev.savingsGoals;
+            const nextInvoices = t.cardInvoiceId
+              ? prev.cardInvoices.map((inv) => {
+                  if (inv.id !== t.cardInvoiceId) return inv;
+                  const nextPaidAmt = Math.max(
+                    0,
+                    Number(((inv.paidAmount ?? 0) - t.amount).toFixed(2))
+                  );
+                  return {
+                    ...inv,
+                    paidAmount: nextPaidAmt,
+                    paid: nextPaidAmt > 0 && inv.amount > 0 && nextPaidAmt >= inv.amount - 0.005,
+                  };
+                })
+              : prev.cardInvoices;
             return {
               ...prev,
               transactions: prev.transactions.filter((x) => x.id !== id),
               savingsGoals: nextGoals,
+              cardInvoices: nextInvoices,
             };
           });
           setUndoToast({
@@ -1697,6 +1769,7 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
                   description: t.description,
                   subscriptionId: t.subscriptionId ?? null,
                   savingsGoalId: t.savingsGoalId ?? null,
+                  cardInvoiceId: t.cardInvoiceId ?? null,
                   occurredAt: t.occurredAt,
                 }),
               });
