@@ -5,6 +5,8 @@ import { CalendarRange, Loader2, RefreshCw } from "lucide-react";
 import { useTony } from "@/context/TonyContext";
 import { CleanMessageText } from "@/components/chat/CleanMessageText";
 
+import type { WeeklySummary } from "@/types/domain";
+
 function formatBRL(v: number) {
   return new Intl.NumberFormat("pt-BR", {
     style: "currency",
@@ -13,7 +15,7 @@ function formatBRL(v: number) {
 }
 
 export function WeeklySummaryView() {
-  const { data, refresh } = useTony();
+  const { data, patchData } = useTony();
   const [generating, setGenerating] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
@@ -28,9 +30,15 @@ export function WeeklySummaryView() {
         method: "POST",
       });
       if (res.ok) {
-        const created = await res.json();
+        const created = (await res.json()) as WeeklySummary;
         setSelectedId(created.id);
-        await refresh();
+        patchData((prev) => ({
+          ...prev,
+          weeklySummaries: [
+            created,
+            ...prev.weeklySummaries.filter((s) => s.id !== created.id),
+          ],
+        }));
       }
     } finally {
       setGenerating(false);

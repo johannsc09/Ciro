@@ -1,9 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/api-auth";
 import { updateUserProfile } from "@/lib/data/repository";
-import type { AiTone } from "@/types/domain";
+import type { AiTone, FocusModule } from "@/types/domain";
 
 const VALID_TONES: AiTone[] = ["direto", "equilibrado", "acolhedor"];
+const VALID_FOCUS_MODULES: Set<FocusModule> = new Set([
+  "finances",
+  "tasks",
+  "reminders",
+  "habits",
+  "resolutions",
+  "diet",
+  "journal",
+  "rewards",
+]);
 
 export async function PATCH(req: NextRequest) {
   const auth = await requireSession();
@@ -14,6 +24,24 @@ export async function PATCH(req: NextRequest) {
     typeof body.aiTone === "string" &&
     VALID_TONES.includes(body.aiTone as AiTone)
       ? (body.aiTone as AiTone)
+      : undefined;
+
+  const parsedFocusModules: FocusModule[] | undefined = Array.isArray(
+    body.focusModules
+  )
+    ? Array.from(
+        new Set(
+          body.focusModules.filter(
+            (m: unknown): m is FocusModule =>
+              typeof m === "string" && VALID_FOCUS_MODULES.has(m as FocusModule)
+          )
+        )
+      )
+    : undefined;
+
+  const parsedOnboarding =
+    typeof body.onboardingCompleted === "boolean"
+      ? body.onboardingCompleted
       : undefined;
 
   try {
@@ -51,6 +79,8 @@ export async function PATCH(req: NextRequest) {
           ? body.aiMemory.trim().slice(0, 3000)
           : undefined,
       aiTone: parsedTone,
+      onboardingCompleted: parsedOnboarding,
+      focusModules: parsedFocusModules,
     });
     return NextResponse.json(profile);
   } catch (err) {

@@ -1011,6 +1011,28 @@ const updateProfilePreferencesSchema = z.object({
 
 export interface ToolExecutionContext {
   mealImageUrl?: string | null;
+  overviewCache?: import("@/types/domain").OverviewPayload | null;
+}
+
+const RECENT_LOG_DEDUPE_MS = 15 * 60 * 1000;
+
+function normalizeDedupeText(value: string | null | undefined): string {
+  return (value ?? "")
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\s+/g, " ");
+}
+
+function isWithinRecentWindow(
+  iso: string | null | undefined,
+  windowMs: number
+): boolean {
+  if (!iso) return false;
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) return false;
+  return Date.now() - parsed <= windowMs;
 }
 
 export async function executeTool(
@@ -1019,20 +1041,36 @@ export async function executeTool(
   rawArgs: Record<string, unknown>,
   context?: ToolExecutionContext
 ): Promise<{ result: Record<string, unknown>; actionCard?: ToolActionCard }> {
+  const loadOverview = async (forceFresh = false) => {
+    if (!forceFresh && context?.overviewCache) {
+      return context.overviewCache;
+    }
+    const ov = await getOverview(userId, {
+      storageMode: "local",
+      aiMode: "gemini",
+      authenticated: true,
+    });
+    if (context) {
+      context.overviewCache = ov;
+    }
+    return ov;
+  };
+  const invalidateOverviewCache = () => {
+    if (context) {
+      context.overviewCache = null;
+    }
+  };
+
   switch (name) {
     case "add_transaction": {
       const parsed = addTxSchema.parse(rawArgs);
+      const overview = await loadOverview();
       let linkedSubId: string | null = null;
       let linkedSubName: string | null = null;
       let linkedGoalId: string | null = null;
       let linkedGoalName: string | null = null;
 
       if (parsed.savings_goal_name?.trim()) {
-        const overview = await getOverview(userId, {
-          storageMode: "local",
-          aiMode: "demo",
-          authenticated: true,
-        });
         const needle = parsed.savings_goal_name.trim().toLowerCase();
         const match = overview.savingsGoals.find(
           (g) =>
@@ -1044,11 +1082,6 @@ export async function executeTool(
           linkedGoalName = match.name;
         }
       } else if (parsed.type === "expense" && parsed.monthly_bill_name?.trim()) {
-        const overview = await getOverview(userId, {
-          storageMode: "local",
-          aiMode: "demo",
-          authenticated: true,
-        });
         const needle = parsed.monthly_bill_name.trim().toLowerCase();
         const match = overview.subscriptions.find(
           (s) =>
@@ -1062,6 +1095,31 @@ export async function executeTool(
         }
       }
 
+      const targetDesc = normalizeDedupeText(parsed.description);
+      const targetCat = normalizeDedupeText(
+        linkedGoalId ? "Metas" : parsed.category
+      );
+      const dupTx = overview.transactions.find(
+        (t) =>
+          t.type === parsed.type &&
+          t.scope === parsed.scope &&
+          Math.abs(t.amount - parsed.amount) < 0.01 &&
+          normalizeDedupeText(t.description) === targetDesc &&
+          normalizeDedupeText(t.category) === targetCat &&
+          isWithinRecentWindow(t.createdAt, RECENT_LOG_DEDUPE_MS)
+      );
+      if (dupTx) {
+        return {
+          result: {
+            ok: true,
+            duplicate: true,
+            transaction: dupTx,
+            message:
+              "Esse lançamento idêntico acabou de ser registrado. Não foi criado novamente para evitar duplicidade.",
+          },
+        };
+      }
+
       const tx = await createTransaction(userId, {
         scope: parsed.scope,
         type: parsed.type,
@@ -1072,6 +1130,7 @@ export async function executeTool(
         savingsGoalId: linkedGoalId,
         occurredAt: parsed.occurred_at,
       });
+      overview.transactions.unshift(tx);
       const sign = tx.type === "income" ? "+" : "-";
       const titlePrefix = linkedGoalId
         ? tx.type === "expense"
@@ -1106,6 +1165,21 @@ export async function executeTool(
 
     case "create_savings_goal": {
       const parsed = savingsGoalSchema.parse(rawArgs);
+      const overview = await loadOverview();
+      const targetName = normalizeDedupeText(parsed.name);
+      const existingGoal = overview.savingsGoals.find(
+        (g) => normalizeDedupeText(g.name) === targetName
+      );
+      if (existingGoal) {
+        return {
+          result: {
+            ok: true,
+            duplicate: true,
+            goal: existingGoal,
+            message: `A meta de economia "${existingGoal.name}" já existe. Não foi duplicada.`,
+          },
+        };
+      }
       const goal = await createSavingsGoal(userId, {
         scope: parsed.scope,
         name: parsed.name,
@@ -1113,6 +1187,7 @@ export async function executeTool(
         currentAmount: parsed.current_amount ?? 0,
         deadline: parsed.deadline ?? null,
       });
+      overview.savingsGoals.push(goal);
       return {
         result: { ok: true, goal },
         actionCard: {
@@ -1130,11 +1205,7 @@ export async function executeTool(
 
     case "update_savings_goal_balance": {
       const parsed = updateSavingsGoalBalanceSchema.parse(rawArgs);
-      const overview = await getOverview(userId, {
-        storageMode: "local",
-        aiMode: "gemini",
-        authenticated: true,
-      });
+      const overview = await loadOverview();
       const q = parsed.goal_name.trim().toLowerCase();
       const target = overview.savingsGoals.find(
         (g) =>
@@ -1190,6 +1261,25 @@ export async function executeTool(
 
     case "add_subscription": {
       const parsed = subscriptionSchema.parse(rawArgs);
+      const overview = await loadOverview();
+      const targetName = normalizeDedupeText(parsed.name);
+      const existingSub = overview.subscriptions.find(
+        (s) =>
+          s.active &&
+          s.kind === parsed.kind &&
+          normalizeDedupeText(s.name) === targetName &&
+          Math.abs(s.amount - parsed.amount) < 0.01
+      );
+      if (existingSub) {
+        return {
+          result: {
+            ok: true,
+            duplicate: true,
+            subscription: existingSub,
+            message: `A conta/estimativa "${existingSub.name}" (${formatBRL(existingSub.amount)}) já está cadastrada. Não foi duplicada.`,
+          },
+        };
+      }
       const sub = await createSubscription(userId, {
         scope: parsed.scope,
         kind: parsed.kind,
@@ -1199,6 +1289,7 @@ export async function executeTool(
         billingDay: parsed.billing_day,
         category: parsed.category,
       });
+      overview.subscriptions.push(sub);
       const isBudget = sub.kind === "budget";
       return {
         result: { ok: true, subscription: sub },
@@ -1219,11 +1310,7 @@ export async function executeTool(
 
     case "mark_bill_paid": {
       const parsed = markBillPaidSchema.parse(rawArgs);
-      const overview = await getOverview(userId, {
-        storageMode: "local",
-        aiMode: "gemini",
-        authenticated: true,
-      });
+      const overview = await loadOverview();
       const q = parsed.bill_name.toLowerCase();
       const bill = overview.subscriptions.find((s) =>
         s.name.toLowerCase().includes(q)
@@ -1255,6 +1342,21 @@ export async function executeTool(
 
     case "create_credit_card": {
       const parsed = createCardSchema.parse(rawArgs);
+      const overview = await loadOverview();
+      const targetName = normalizeDedupeText(parsed.name);
+      const existingCard = overview.creditCards.find(
+        (c) => normalizeDedupeText(c.name) === targetName
+      );
+      if (existingCard) {
+        return {
+          result: {
+            ok: true,
+            duplicate: true,
+            card: existingCard,
+            message: `O cartão "${existingCard.name}" já está cadastrado. Não foi duplicado.`,
+          },
+        };
+      }
       const card = await createCreditCard(userId, {
         scope: parsed.scope,
         name: parsed.name,
@@ -1264,6 +1366,7 @@ export async function executeTool(
         dueDay: parsed.due_day,
         color: parsed.color,
       });
+      overview.creditCards.push(card);
       let initialInvoice = null;
       if (parsed.initial_invoice_amount !== undefined) {
         const mk = parsed.initial_invoice_month || currentMonthKeyBR();
@@ -1291,11 +1394,7 @@ export async function executeTool(
 
     case "update_card_invoice": {
       const parsed = updateInvoiceSchema.parse(rawArgs);
-      const overview = await getOverview(userId, {
-        storageMode: "local",
-        aiMode: "gemini",
-        authenticated: true,
-      });
+      const overview = await loadOverview();
       const q = parsed.card_name.trim().toLowerCase();
       const card = overview.creditCards.find(
         (c) =>
@@ -1366,11 +1465,7 @@ export async function executeTool(
           },
         };
       }
-      const overview = await getOverview(userId, {
-        storageMode: "local",
-        aiMode: "gemini",
-        authenticated: true,
-      });
+      const overview = await loadOverview();
       const overwritingPersonal =
         parsed.monthly_income_personal !== undefined &&
         overview.profile.monthlyIncomePersonal > 0 &&
@@ -1414,6 +1509,25 @@ export async function executeTool(
 
     case "create_task": {
       const parsed = createTaskSchema.parse(rawArgs);
+      const overview = await loadOverview();
+      const targetTitle = normalizeDedupeText(parsed.title);
+      const targetDue = parsed.due_date ?? null;
+      const existingTask = overview.tasks.find(
+        (t) =>
+          t.status !== "done" &&
+          normalizeDedupeText(t.title) === targetTitle &&
+          (t.dueDate ?? null) === targetDue
+      );
+      if (existingTask) {
+        return {
+          result: {
+            ok: true,
+            duplicate: true,
+            task: existingTask,
+            message: `A tarefa "${existingTask.title}" já está aberta. Não foi duplicada.`,
+          },
+        };
+      }
       const task = await createTask(userId, {
         title: parsed.title,
         description: parsed.description,
@@ -1421,6 +1535,7 @@ export async function executeTool(
         status: parsed.status,
         dueDate: parsed.due_date ?? null,
       });
+      overview.tasks.unshift(task);
       return {
         result: { ok: true, task },
         actionCard: {
@@ -1476,11 +1591,32 @@ export async function executeTool(
 
     case "create_reminder": {
       const parsed = reminderSchema.parse(rawArgs);
+      const overview = await loadOverview();
+      const targetTitle = normalizeDedupeText(parsed.title);
+      const targetMs = Date.parse(parsed.remind_at);
+      const existingReminder = overview.reminders.find((r) => {
+        if (r.completed) return false;
+        if (normalizeDedupeText(r.title) !== targetTitle) return false;
+        const rMs = Date.parse(r.remindAt);
+        if (Number.isNaN(targetMs) || Number.isNaN(rMs)) return true;
+        return Math.abs(rMs - targetMs) <= 5 * 60 * 1000;
+      });
+      if (existingReminder) {
+        return {
+          result: {
+            ok: true,
+            duplicate: true,
+            reminder: existingReminder,
+            message: `O lembrete "${existingReminder.title}" já está agendado para esse horário. Não foi duplicado.`,
+          },
+        };
+      }
       const reminder = await createReminder(userId, {
         title: parsed.title,
         remindAt: parsed.remind_at,
         recurrence: parsed.recurrence,
       });
+      overview.reminders.push(reminder);
       const dtLabel = new Date(reminder.remindAt).toLocaleString("pt-BR", {
         timeZone: "America/Sao_Paulo",
         day: "2-digit",
@@ -1513,10 +1649,31 @@ export async function executeTool(
 
     case "create_habit": {
       const parsed = createHabitSchema.parse(rawArgs);
+      const overview = await loadOverview();
+      const targetName = normalizeDedupeText(parsed.name);
+      const existingHabit = overview.habits.find(
+        (h) => normalizeDedupeText(h.name) === targetName
+      );
+      if (existingHabit) {
+        return {
+          result: {
+            ok: true,
+            duplicate: true,
+            habit: existingHabit,
+            message: `O hábito "${existingHabit.name}" já existe. Não foi duplicado.`,
+          },
+        };
+      }
       const habit = await createHabit(userId, {
         name: parsed.name,
         frequency: parsed.frequency,
         color: parsed.color,
+      });
+      overview.habits.push({
+        ...habit,
+        streak: 0,
+        completedToday: false,
+        completedDates: [],
       });
       return {
         result: { ok: true, habit },
@@ -1536,11 +1693,7 @@ export async function executeTool(
     case "log_habit": {
       const parsed = logHabitSchema.parse(rawArgs);
       if (!parsed.completed) {
-        const overview = await getOverview(userId, {
-          storageMode: "local",
-          aiMode: "gemini",
-          authenticated: true,
-        });
+        const overview = await loadOverview();
         const q = parsed.habit_name.trim().toLowerCase();
         const found = overview.habits.find((h) =>
           h.name.toLowerCase().includes(q)
@@ -1588,6 +1741,25 @@ export async function executeTool(
 
     case "log_meal": {
       const parsed = logMealSchema.parse(rawArgs);
+      const overview = await loadOverview();
+      const targetName = normalizeDedupeText(parsed.name);
+      const existingMeal = overview.meals.find(
+        (m) =>
+          m.mealType === parsed.meal_type &&
+          normalizeDedupeText(m.name) === targetName &&
+          Math.abs(m.calories - parsed.calories) <= 15 &&
+          isWithinRecentWindow(m.createdAt, RECENT_LOG_DEDUPE_MS)
+      );
+      if (existingMeal) {
+        return {
+          result: {
+            ok: true,
+            duplicate: true,
+            meal: existingMeal,
+            message: `A refeição "${existingMeal.name}" acabou de ser registrada. Não foi duplicada.`,
+          },
+        };
+      }
       const meal = await createMeal(userId, {
         name: parsed.name,
         mealType: parsed.meal_type,
@@ -1598,6 +1770,7 @@ export async function executeTool(
         items: parsed.items,
         imageUrl: context?.mealImageUrl ?? null,
       });
+      overview.meals.unshift(meal);
       return {
         result: { ok: true, meal },
         actionCard: {
@@ -1615,6 +1788,25 @@ export async function executeTool(
 
     case "add_journal_entry": {
       const parsed = journalSchema.parse(rawArgs);
+      const overview = await loadOverview();
+      const targetTitle = normalizeDedupeText(parsed.title);
+      const targetContent = normalizeDedupeText(parsed.content);
+      const existingEntry = overview.journalEntries.find(
+        (j) =>
+          normalizeDedupeText(j.title) === targetTitle &&
+          normalizeDedupeText(j.content) === targetContent &&
+          isWithinRecentWindow(j.createdAt, RECENT_LOG_DEDUPE_MS)
+      );
+      if (existingEntry) {
+        return {
+          result: {
+            ok: true,
+            duplicate: true,
+            entry: existingEntry,
+            message: "Esse registro no diário acabou de ser salvo. Não foi duplicado.",
+          },
+        };
+      }
       const entry = await createJournalEntry(userId, {
         title: parsed.title,
         content: parsed.content,
@@ -1622,6 +1814,7 @@ export async function executeTool(
         mood: parsed.mood,
         tags: parsed.tags,
       });
+      overview.journalEntries.unshift(entry);
       return {
         result: { ok: true, entry },
         actionCard: {
@@ -1642,11 +1835,7 @@ export async function executeTool(
     // --- EDIÇÃO UNIVERSAL (COM CONFIRMAÇÃO OBRIGATÓRIA) ---
     case "edit_record": {
       const parsed = editRecordSchema.parse(rawArgs);
-      const overview = await getOverview(userId, {
-        storageMode: "local",
-        aiMode: "gemini",
-        authenticated: true,
-      });
+      const overview = await loadOverview();
       const q = (parsed.search_query ?? "").toLowerCase();
       const u = parsed.updates;
 
@@ -1661,6 +1850,7 @@ export async function executeTool(
         };
       }
 
+      invalidateOverviewCache();
       switch (parsed.entity_type) {
         case "transaction": {
           const item =
@@ -2048,13 +2238,10 @@ export async function executeTool(
           },
         };
       }
-      const overview = await getOverview(userId, {
-        storageMode: "local",
-        aiMode: "gemini",
-        authenticated: true,
-      });
+      const overview = await loadOverview();
       const q = (parsed.search_query ?? "").toLowerCase();
 
+      invalidateOverviewCache();
       switch (parsed.entity_type) {
         case "transaction": {
           const item =
@@ -2164,11 +2351,7 @@ export async function executeTool(
       const parsed = clearModuleSchema.parse(rawArgs);
       const info = moduleClearLabels[parsed.target_module];
       if (!parsed.confirmed) {
-        const overview = await getOverview(userId, {
-          storageMode: "local",
-          aiMode: "gemini",
-          authenticated: true,
-        });
+        const overview = await loadOverview();
         const countMap: Record<ClearableModule, number> = {
           transactions: overview.transactions.length,
           subscriptions: overview.subscriptions.length,
@@ -2191,6 +2374,7 @@ export async function executeTool(
       }
 
       const removedCount = await clearModuleRecords(userId, parsed.target_module);
+      invalidateOverviewCache();
       return {
         result: { ok: true, removedCount, module: parsed.target_module },
         actionCard: {
@@ -2207,10 +2391,26 @@ export async function executeTool(
 
     case "create_resolution_board": {
       const parsed = createResolutionBoardSchema.parse(rawArgs);
+      const overview = await loadOverview();
+      const targetTitle = normalizeDedupeText(parsed.title);
+      const existingBoard = overview.resolutionBoards.find(
+        (b) => normalizeDedupeText(b.title) === targetTitle
+      );
+      if (existingBoard) {
+        return {
+          result: {
+            ok: true,
+            duplicate: true,
+            board: existingBoard,
+            message: `O quadro "${existingBoard.title}" já existe em Resoluções. Não foi duplicado.`,
+          },
+        };
+      }
       const board = await createResolutionBoard(userId, {
         title: parsed.title.trim(),
         description: parsed.description.trim(),
       });
+      overview.resolutionBoards.push(board);
       return {
         result: { ok: true, board },
         actionCard: {
@@ -2228,27 +2428,123 @@ export async function executeTool(
 
     case "create_resolution": {
       const parsed = createResolutionSchema.parse(rawArgs);
-      const overview = await getOverview(userId, {
-        storageMode: "local",
-        aiMode: "gemini",
-        authenticated: true,
-      });
+      const overview = await loadOverview();
 
-      let board = parsed.board_title
-        ? overview.resolutionBoards.find((b) =>
-            b.title.toLowerCase().includes(parsed.board_title!.toLowerCase())
-          )
-        : overview.resolutionBoards[0];
+      const targetMainTitle = normalizeDedupeText(parsed.title);
+      const existingMainNode = overview.resolutionNodes.find(
+        (n) =>
+          n.kind === "main" &&
+          normalizeDedupeText(n.title) === targetMainTitle
+      );
+
+      let board = existingMainNode
+        ? overview.resolutionBoards.find((b) => b.id === existingMainNode.boardId)
+        : parsed.board_title
+          ? overview.resolutionBoards.find((b) =>
+              b.title.toLowerCase().includes(parsed.board_title!.toLowerCase())
+            )
+          : overview.resolutionBoards[0];
 
       if (!board) {
         board = await createResolutionBoard(userId, {
           title: parsed.board_title?.trim() || "Resoluções 2027",
         });
+        overview.resolutionBoards.push(board);
       }
 
       const boardExistingNodes = overview.resolutionNodes.filter(
-        (n) => n.boardId === board.id
+        (n) => n.boardId === board!.id
       );
+
+      if (existingMainNode) {
+        const existingTitles = new Set(
+          boardExistingNodes.map((n) => normalizeDedupeText(n.title))
+        );
+        const newSubGoals = parsed.sub_goals.filter((sg) => {
+          const k = normalizeDedupeText(sg);
+          if (!k || existingTitles.has(k)) return false;
+          existingTitles.add(k);
+          return true;
+        });
+
+        if (newSubGoals.length === 0) {
+          return {
+            result: {
+              ok: true,
+              duplicate: true,
+              board: board.title,
+              mainNode: existingMainNode,
+              message: `A meta principal "${existingMainNode.title}" já existe no quadro "${board.title}". Não foi criada novamente para evitar duplicidade.`,
+            },
+          };
+        }
+
+        const subPositions = computeAiRoutePositions({
+          parent: {
+            x: existingMainNode.x,
+            y: existingMainNode.y,
+            width: existingMainNode.width,
+            height: existingMainNode.height,
+          },
+          existingNodes: boardExistingNodes.map((n) => ({
+            x: n.x,
+            y: n.y,
+            width: n.width,
+            height: n.height,
+          })),
+          count: newSubGoals.length,
+          layout: parsed.layout,
+        });
+
+        const addedSubNodes = [];
+        for (let i = 0; i < newSubGoals.length; i++) {
+          const pos = subPositions[i];
+          const sn = await createResolutionNode(userId, {
+            boardId: board.id,
+            title: newSubGoals[i],
+            kind: "sub",
+            category: parsed.category,
+            color: i === 0 ? "sky" : "violet",
+            x: pos.x,
+            y: pos.y,
+            width: pos.width,
+            height: pos.height,
+          });
+          addedSubNodes.push(sn);
+          overview.resolutionNodes.push(sn);
+        }
+        for (let i = 0; i < addedSubNodes.length; i++) {
+          const targetId =
+            parsed.layout === "chain" && i < addedSubNodes.length - 1
+              ? addedSubNodes[i + 1].id
+              : existingMainNode.id;
+          await createResolutionEdge(userId, {
+            boardId: board.id,
+            sourceNodeId: addedSubNodes[i].id,
+            targetNodeId: targetId,
+          });
+        }
+        return {
+          result: {
+            ok: true,
+            reusedMainNode: true,
+            board: board.title,
+            mainNode: existingMainNode,
+            subNodesCount: addedSubNodes.length,
+          },
+          actionCard: {
+            id: crypto.randomUUID(),
+            toolName: name,
+            module: "resolutions",
+            title: `Sub-metas ligadas a ${existingMainNode.title}`,
+            subtitle: `${board.title} • ${addedSubNodes.length} novas sub-metas`,
+            badge: existingMainNode.category,
+            entityType: "resolution_node",
+            entityId: existingMainNode.id,
+          },
+        };
+      }
+
       const occupied = boardExistingNodes.map((n) => normalizeNodeRect(n));
       const mainW = 280;
       const mainH = 160;
@@ -2274,6 +2570,7 @@ export async function executeTool(
         width: mainW,
         height: mainH,
       });
+      overview.resolutionNodes.push(mainNode);
 
       const subPositions = computeAiRoutePositions({
         parent: {
@@ -2316,6 +2613,7 @@ export async function executeTool(
           height: pos.height,
         });
         subNodes.push(sn);
+        overview.resolutionNodes.push(sn);
       }
 
       for (let i = 0; i < subNodes.length; i++) {
@@ -2347,11 +2645,7 @@ export async function executeTool(
 
     case "add_resolution_subgoal": {
       const parsed = addResolutionSubgoalSchema.parse(rawArgs);
-      const overview = await getOverview(userId, {
-        storageMode: "local",
-        aiMode: "gemini",
-        authenticated: true,
-      });
+      const overview = await loadOverview();
 
       let parentNode = parsed.parent_title_query?.trim()
         ? overview.resolutionNodes.find((n) =>
@@ -2375,6 +2669,7 @@ export async function executeTool(
         board = await createResolutionBoard(userId, {
           title: parsed.board_title?.trim() || "Resoluções 2027",
         });
+        overview.resolutionBoards.push(board);
       }
 
       const boardNodes = overview.resolutionNodes.filter(
@@ -2385,6 +2680,25 @@ export async function executeTool(
       }
 
       const category = parsed.category?.trim() || parentNode?.category || "Pessoal";
+      const existingBoardTitles = new Set(
+        boardNodes.map((n) => normalizeDedupeText(n.title))
+      );
+      const uniqueSubGoals = parsed.sub_goals.filter((sg) => {
+        const key = normalizeDedupeText(sg);
+        if (!key || existingBoardTitles.has(key)) return false;
+        existingBoardTitles.add(key);
+        return true;
+      });
+      if (uniqueSubGoals.length === 0) {
+        return {
+          result: {
+            ok: true,
+            duplicate: true,
+            board: board.title,
+            message: `Essas sub-metas já existem no quadro "${board.title}". Nenhuma cópia foi criada.`,
+          },
+        };
+      }
       const subNodes = [];
 
       if (parentNode) {
@@ -2401,16 +2715,16 @@ export async function executeTool(
             width: n.width,
             height: n.height,
           })),
-          count: parsed.sub_goals.length,
+          count: uniqueSubGoals.length,
           layout: parsed.layout,
         });
 
-        for (let i = 0; i < parsed.sub_goals.length; i++) {
+        for (let i = 0; i < uniqueSubGoals.length; i++) {
           const pos = subPositions[i];
           const sn = await createResolutionNode(userId, {
             boardId: board.id,
-            title: parsed.sub_goals[i],
-            notes: parsed.sub_goals.length === 1 ? parsed.notes : "",
+            title: uniqueSubGoals[i],
+            notes: uniqueSubGoals.length === 1 ? parsed.notes : "",
             kind: "sub",
             category,
             color: i % 2 === 0 ? "sky" : "violet",
@@ -2435,15 +2749,15 @@ export async function executeTool(
         }
       } else {
         const occupied = boardNodes.map((n) => normalizeNodeRect(n));
-        for (let i = 0; i < parsed.sub_goals.length; i++) {
+        for (let i = 0; i < uniqueSubGoals.length; i++) {
           const spot = findNearestFreeSpot(240 + i * 280, 180, 240, 140, occupied);
           occupied.push(
             normalizeNodeRect({ x: spot.x, y: spot.y, width: 240, height: 140 })
           );
           const sn = await createResolutionNode(userId, {
             boardId: board.id,
-            title: parsed.sub_goals[i],
-            notes: parsed.sub_goals.length === 1 ? parsed.notes : "",
+            title: uniqueSubGoals[i],
+            notes: uniqueSubGoals.length === 1 ? parsed.notes : "",
             kind: "sub",
             category,
             color: "sky",
@@ -2481,11 +2795,7 @@ export async function executeTool(
 
     case "connect_resolution_nodes": {
       const parsed = connectResolutionNodesSchema.parse(rawArgs);
-      const overview = await getOverview(userId, {
-        storageMode: "local",
-        aiMode: "gemini",
-        authenticated: true,
-      });
+      const overview = await loadOverview();
       const sq = parsed.source_query.trim().toLowerCase();
       const tq = parsed.target_query.trim().toLowerCase();
       const source = overview.resolutionNodes.find((n) =>
@@ -2510,11 +2820,25 @@ export async function executeTool(
           },
         };
       }
+      const existingEdge = overview.resolutionEdges.find(
+        (e) => e.sourceNodeId === source.id && e.targetNodeId === target.id
+      );
+      if (existingEdge) {
+        return {
+          result: {
+            ok: true,
+            duplicate: true,
+            edge: existingEdge,
+            message: `Os balões "${source.title}" e "${target.title}" já estão conectados.`,
+          },
+        };
+      }
       const edge = await createResolutionEdge(userId, {
         boardId: source.boardId,
         sourceNodeId: source.id,
         targetNodeId: target.id,
       });
+      overview.resolutionEdges.push(edge);
       return {
         result: { ok: true, edge, source: source.title, target: target.title },
         actionCard: {
@@ -2531,11 +2855,7 @@ export async function executeTool(
 
     case "toggle_resolution_node": {
       const parsed = toggleResolutionSchema.parse(rawArgs);
-      const overview = await getOverview(userId, {
-        storageMode: "local",
-        aiMode: "gemini",
-        authenticated: true,
-      });
+      const overview = await loadOverview();
       const q = parsed.title_query.toLowerCase();
       const target = overview.resolutionNodes.find((n) =>
         n.title.toLowerCase().includes(q)
@@ -2570,15 +2890,25 @@ export async function executeTool(
 
     case "create_reward": {
       const parsed = createRewardToolSchema.parse(rawArgs);
+      const overview = await loadOverview();
+      const targetTitle = normalizeDedupeText(parsed.title);
+      const existingReward = overview.rewards.items.find(
+        (r) => !r.archived && normalizeDedupeText(r.title) === targetTitle
+      );
+      if (existingReward) {
+        return {
+          result: {
+            ok: true,
+            duplicate: true,
+            reward: existingReward,
+            message: `A recompensa "${existingReward.title}" já existe. Não foi duplicada.`,
+          },
+        };
+      }
       let linkedResolutionNodeId: string | null = null;
       let linkedNodeTitle: string | null = null;
 
       if (parsed.linked_resolution_query?.trim()) {
-        const overview = await getOverview(userId, {
-          storageMode: "local",
-          aiMode: "gemini",
-          authenticated: true,
-        });
         const q = parsed.linked_resolution_query.trim().toLowerCase();
         const found = overview.resolutionNodes.find((n) =>
           n.title.toLowerCase().includes(q)
@@ -2598,6 +2928,7 @@ export async function executeTool(
         category: parsed.category,
         linkedResolutionNodeId,
       });
+      overview.rewards.items.unshift(created);
 
       return {
         result: { ok: true, reward: created },
@@ -2620,11 +2951,7 @@ export async function executeTool(
 
     case "redeem_reward": {
       const parsed = redeemRewardToolSchema.parse(rawArgs);
-      const overview = await getOverview(userId, {
-        storageMode: "local",
-        aiMode: "gemini",
-        authenticated: true,
-      });
+      const overview = await loadOverview();
       const q = parsed.title_query.trim().toLowerCase();
       const target = overview.rewards.items.find(
         (r) => !r.archived && r.title.toLowerCase().includes(q)
@@ -2749,11 +3076,7 @@ export async function executeTool(
         };
       }
 
-      const overview = await getOverview(userId, {
-        storageMode: "local",
-        aiMode: "gemini",
-        authenticated: true,
-      });
+      const overview = await loadOverview();
       const isUnlocked = overview.rewards.unlockedCosmetics.some(
         (u) => u.cosmeticId === matched.id
       );
@@ -2787,11 +3110,7 @@ export async function executeTool(
       const parsed = updateProfilePreferencesSchema.parse(rawArgs);
       let nextMemory: string | undefined = parsed.ai_memory;
       if (parsed.append_memory?.trim()) {
-        const overview = await getOverview(userId, {
-          storageMode: "local",
-          aiMode: "gemini",
-          authenticated: true,
-        });
+        const overview = await loadOverview();
         const existingMem = (overview.profile.aiMemory ?? "").trim();
         const addition = parsed.append_memory.trim();
         nextMemory = existingMem
@@ -2851,11 +3170,7 @@ export async function executeTool(
 
     case "get_overview": {
       const parsed = overviewQuerySchema.parse(rawArgs);
-      const overview = await getOverview(userId, {
-        storageMode: "local",
-        aiMode: "gemini",
-        authenticated: true,
-      });
+      const overview = await loadOverview();
       const mod = parsed.module;
       const summary: Record<string, unknown> = {};
       if (mod === "all") {

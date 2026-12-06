@@ -36,7 +36,14 @@ function toDateKeyBR(iso: string): string {
 }
 
 export function DietView() {
-  const { data, sendChat, sendingChat, refresh, deleteWithUndo } = useTony();
+  const {
+    data,
+    sendChat,
+    sendingChat,
+    patchData,
+    updateProfileOptimistic,
+    deleteWithUndo,
+  } = useTony();
 
   const [todayKey] = useState(() =>
     new Date().toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" })
@@ -139,18 +146,13 @@ export function DietView() {
     e.preventDefault();
     setSavingGoals(true);
     try {
-      await fetch("/api/profile", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          dailyCalorieGoal: Number(goalCal) || 2100,
-          dailyProteinGoal: Number(goalProt) || 140,
-          dailyCarbsGoal: Number(goalCarb) || 220,
-          dailyFatGoal: Number(goalFat) || 70,
-        }),
-      });
       setEditingGoals(false);
-      await refresh();
+      await updateProfileOptimistic({
+        dailyCalorieGoal: Number(goalCal) || 2100,
+        dailyProteinGoal: Number(goalProt) || 140,
+        dailyCarbsGoal: Number(goalCarb) || 220,
+        dailyFatGoal: Number(goalFat) || 70,
+      });
     } finally {
       setSavingGoals(false);
     }
@@ -165,20 +167,29 @@ export function DietView() {
 
   const handleCreateMeal = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !calories) return;
+    const cleanName = name.trim();
+    const calNum = Number(calories);
+    if (!cleanName || !calNum) return;
 
-    await fetch("/api/meals", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: name.trim(),
-        mealType: mealTypeHint,
-        calories: Number(calories),
-        proteinG: Number(proteinG || 0),
-        carbsG: Number(carbsG || 0),
-        fatG: Number(fatG || 0),
-      }),
-    });
+    const pNum = Number(proteinG || 0);
+    const cNum = Number(carbsG || 0);
+    const fNum = Number(fatG || 0);
+    const tempId = `__tmp_meal_${Date.now()}`;
+    const nowIso = new Date().toISOString();
+    const optimistic: MealEntry = {
+      id: tempId,
+      userId: data?.profile.userId ?? "local",
+      name: cleanName,
+      mealType: mealTypeHint,
+      calories: calNum,
+      proteinG: pNum,
+      carbsG: cNum,
+      fatG: fNum,
+      items: [],
+      imageUrl: null,
+      eatenAt: nowIso,
+      createdAt: nowIso,
+    };
 
     setName("");
     setCalories("");
@@ -186,29 +197,84 @@ export function DietView() {
     setCarbsG("");
     setFatG("");
     setCreateMealOpen(false);
-    await refresh();
+    patchData((prev) => ({ ...prev, meals: [optimistic, ...prev.meals] }));
+
+    try {
+      const res = await fetch("/api/meals", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: cleanName,
+          mealType: mealTypeHint,
+          calories: calNum,
+          proteinG: pNum,
+          carbsG: cNum,
+          fatG: fNum,
+        }),
+      });
+      if (!res.ok) throw new Error("Failed");
+      const created = (await res.json()) as MealEntry;
+      patchData((prev) => ({
+        ...prev,
+        meals: prev.meals.map((m) => (m.id === tempId ? created : m)),
+      }));
+    } catch {
+      patchData((prev) => ({
+        ...prev,
+        meals: prev.meals.filter((m) => m.id !== tempId),
+      }));
+    }
   };
 
   const handleUpdateMeal = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingMeal || !editName.trim() || !editCalories) return;
+    const cleanName = editName.trim();
+    const calNum = Number(editCalories);
+    if (!editingMeal || !cleanName || !calNum) return;
+
+    const target = editingMeal;
+    const updatedLocal: MealEntry = {
+      ...target,
+      name: cleanName,
+      mealType: editMealType,
+      calories: calNum,
+      proteinG: Number(editProteinG || 0),
+      carbsG: Number(editCarbsG || 0),
+      fatG: Number(editFatG || 0),
+    };
 
     setSavingEditMeal(true);
+    setEditingMeal(null);
+    patchData((prev) => ({
+      ...prev,
+      meals: prev.meals.map((m) => (m.id === target.id ? updatedLocal : m)),
+    }));
     try {
-      await fetch(`/api/meals/${editingMeal.id}`, {
+      const res = await fetch(`/api/meals/${target.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: editName.trim(),
-          mealType: editMealType,
-          calories: Number(editCalories),
-          proteinG: Number(editProteinG || 0),
-          carbsG: Number(editCarbsG || 0),
-          fatG: Number(editFatG || 0),
+          name: updatedLocal.name,
+          mealType: updatedLocal.mealType,
+          calories: updatedLocal.calories,
+          proteinG: updatedLocal.proteinG,
+          carbsG: updatedLocal.carbsG,
+          fatG: updatedLocal.fatG,
         }),
       });
-      setEditingMeal(null);
-      await refresh();
+      if (!res.ok) throw new Error("Failed");
+      const saved = (await res.json().catch(() => null)) as MealEntry | null;
+      if (saved?.id) {
+        patchData((prev) => ({
+          ...prev,
+          meals: prev.meals.map((m) => (m.id === target.id ? saved : m)),
+        }));
+      }
+    } catch {
+      patchData((prev) => ({
+        ...prev,
+        meals: prev.meals.map((m) => (m.id === target.id ? target : m)),
+      }));
     } finally {
       setSavingEditMeal(false);
     }

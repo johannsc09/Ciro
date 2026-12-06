@@ -3,9 +3,10 @@
 import React, { useMemo, useState } from "react";
 import { Check, Flame, Plus, Trash2 } from "lucide-react";
 import { useTony } from "@/context/TonyContext";
+import type { Habit, HabitWithStats } from "@/types/domain";
 
 export function HabitsView() {
-  const { data, refresh, toggleHabitOptimistic, deleteWithUndo } = useTony();
+  const { data, patchData, toggleHabitOptimistic, deleteWithUndo } = useTony();
   const [name, setName] = useState("");
   const [selectedHabitId, setSelectedHabitId] = useState<string | null>(null);
 
@@ -42,14 +43,46 @@ export function HabitsView() {
 
   const handleAddHabit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
-    await fetch("/api/habits", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: name.trim() }),
-    });
+    const cleanName = name.trim();
+    if (!cleanName) return;
+    const tempId = `__tmp_habit_${Date.now()}`;
+    const optimistic: HabitWithStats = {
+      id: tempId,
+      userId: data?.profile.userId ?? "local",
+      name: cleanName,
+      icon: "flame",
+      color: "terracotta",
+      frequency: "daily",
+      createdAt: new Date().toISOString(),
+      streak: 0,
+      completedToday: false,
+      completedDates: [],
+    };
     setName("");
-    await refresh();
+    patchData((prev) => ({ ...prev, habits: [...prev.habits, optimistic] }));
+
+    try {
+      const res = await fetch("/api/habits", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: cleanName }),
+      });
+      if (!res.ok) throw new Error("Failed");
+      const created = (await res.json()) as Habit;
+      patchData((prev) => ({
+        ...prev,
+        habits: prev.habits.map((h) =>
+          h.id === tempId
+            ? { ...created, streak: 0, completedToday: false, completedDates: [] }
+            : h
+        ),
+      }));
+    } catch {
+      patchData((prev) => ({
+        ...prev,
+        habits: prev.habits.filter((h) => h.id !== tempId),
+      }));
+    }
   };
 
   const toggleDate = (habitId: string, dateKey?: string) => {

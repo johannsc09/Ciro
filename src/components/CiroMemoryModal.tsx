@@ -59,7 +59,7 @@ export function CiroMemoryModal({
 }
 
 function CiroMemoryModalContent({ onClose }: { onClose: () => void }) {
-  const { data, refresh } = useTony();
+  const { data, updateProfileOptimistic } = useTony();
   const profile = data?.profile;
 
   const [displayName, setDisplayName] = useState(
@@ -93,25 +93,21 @@ function CiroMemoryModalContent({ onClose }: { onClose: () => void }) {
     setErrorMsg(null);
     setSavedNotice(false);
     try {
-      const res = await fetch("/api/profile", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          displayName: displayName.trim() || "Você",
-          aiTone,
-          aiMemory: aiMemory.trim(),
-        }),
+      const result = await updateProfileOptimistic({
+        displayName: displayName.trim() || "Você",
+        aiTone,
+        aiMemory: aiMemory.trim(),
       });
-      if (!res.ok) {
-        const json = await res.json().catch(() => ({}));
-        throw new Error(json.error || "Não foi possível salvar suas preferências.");
+      if (!result.ok) {
+        throw new Error(
+          result.error || "Não foi possível salvar suas preferências."
+        );
       }
-      await refresh();
       setSavedNotice(true);
       setTimeout(() => {
         setSavedNotice(false);
         onClose();
-      }, 650);
+      }, 450);
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : "Erro ao salvar preferências."

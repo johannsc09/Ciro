@@ -139,6 +139,13 @@ export function VoiceLiveOverlay() {
           model: tokenJson.model || "gemini-3.8-live",
           config: {
             responseModalities: [Modality.AUDIO],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: {
+                  voiceName: tokenJson.voiceName || "Charon",
+                },
+              },
+            },
             systemInstruction: {
               parts: [{ text: tokenJson.systemInstruction }],
             },

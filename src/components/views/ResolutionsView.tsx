@@ -8,6 +8,7 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowUpRight,
   Check,
@@ -40,9 +41,11 @@ import {
 import { useTony } from "@/context/TonyContext";
 import { useTheme } from "@/context/ThemeContext";
 import type {
+  ResolutionBoard,
   ResolutionEdge,
   ResolutionNode,
   SavingsGoal,
+  TaskItem,
 } from "@/types/domain";
 import {
   combineResolutionNotes,
@@ -233,7 +236,7 @@ interface HistoryEntry {
 export function ResolutionsView() {
   const {
     data,
-    refresh,
+    patchData,
     toggleResolutionNodeOptimistic,
     deleteWithUndo,
     setActiveTab,
@@ -350,6 +353,8 @@ export function ResolutionsView() {
   } | null>(null);
   const pinchingActiveRef = useRef(false);
   const [isDraggingNode, setIsDraggingNode] = useState(false);
+  const [confirmDeleteBoard, setConfirmDeleteBoard] =
+    useState<ResolutionBoard | null>(null);
   const [returningNodeIds, setReturningNodeIds] = useState<string[]>([]);
   const [collidingNodeIds, setCollidingNodeIds] = useState<string[]>([]);
   const [collisionNotice, setCollisionNotice] = useState<string | null>(null);
@@ -664,18 +669,39 @@ export function ResolutionsView() {
       setErrorMsg(j.error || "Não foi possível criar o quadro agora.");
       return;
     }
-    const created = await res.json();
+    const created = (await res.json()) as ResolutionBoard;
     setNewBoardTitle("");
     setCreatingBoard(false);
     setSelectedBoardId(created.id);
-    await refresh();
+    patchData((prev) => ({
+      ...prev,
+      resolutionBoards: [...prev.resolutionBoards, created],
+    }));
   };
 
   const handleDeleteBoard = async (boardId: string) => {
-    await fetch(`/api/resolutions/boards/${boardId}`, { method: "DELETE" });
+    const prevBoards = boards;
+    const prevNodes = allNodes;
+    const prevEdges = allEdges;
     setSelectedBoardId(null);
     setSelectedNodeIds([]);
-    await refresh();
+    patchData((prev) => ({
+      ...prev,
+      resolutionBoards: prev.resolutionBoards.filter((b) => b.id !== boardId),
+      resolutionNodes: prev.resolutionNodes.filter((n) => n.boardId !== boardId),
+      resolutionEdges: prev.resolutionEdges.filter((e) => e.boardId !== boardId),
+    }));
+    const res = await fetch(`/api/resolutions/boards/${boardId}`, {
+      method: "DELETE",
+    });
+    if (!res.ok) {
+      patchData((prev) => ({
+        ...prev,
+        resolutionBoards: prevBoards,
+        resolutionNodes: prevNodes,
+        resolutionEdges: prevEdges,
+      }));
+    }
   };
 
   // --- Handlers: Nodes ---
@@ -724,7 +750,10 @@ export function ResolutionsView() {
     setNewNodeTitle("");
     setCreatingNodeKind(null);
     setSelectedNodeIds([created.id]);
-    await refresh();
+    patchData((prev) => ({
+      ...prev,
+      resolutionNodes: [...prev.resolutionNodes, created],
+    }));
   };
 
   const pushHistory = useCallback((entry: HistoryEntry) => {
@@ -744,38 +773,60 @@ export function ResolutionsView() {
     ) => {
       if (updates.length === 0) return;
 
-      if (!options?.skipHistory) {
-        const before: Array<{ id: string; patch: Partial<ResolutionNode> }> = [];
-        for (const u of updates) {
-          const prevNode = allNodesRef.current.find((n) => n.id === u.id);
-          if (!prevNode) continue;
-          const prevPatch: Partial<ResolutionNode> = {};
-          for (const key of Object.keys(u.patch) as Array<keyof ResolutionNode>) {
-            (prevPatch as Record<string, unknown>)[key] = prevNode[key];
-          }
-          before.push({ id: u.id, patch: prevPatch });
+      const beforeSnapshot: Array<{ id: string; patch: Partial<ResolutionNode> }> =
+        [];
+      for (const u of updates) {
+        const prevNode = allNodesRef.current.find((n) => n.id === u.id);
+        if (!prevNode) continue;
+        const prevPatch: Partial<ResolutionNode> = {};
+        for (const key of Object.keys(u.patch) as Array<keyof ResolutionNode>) {
+          (prevPatch as Record<string, unknown>)[key] = prevNode[key];
         }
-        if (before.length > 0) {
-          pushHistory({
-            label: options?.historyLabel ?? "Alteração no mapa",
-            before,
-            after: updates,
-          });
-        }
+        beforeSnapshot.push({ id: u.id, patch: prevPatch });
       }
 
-      await Promise.all(
-        updates.map(({ id, patch }) =>
-          fetch(`/api/resolutions/nodes/${id}`, {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(patch),
-          })
-        )
-      );
-      await refresh();
+      if (!options?.skipHistory && beforeSnapshot.length > 0) {
+        pushHistory({
+          label: options?.historyLabel ?? "Alteração no mapa",
+          before: beforeSnapshot,
+          after: updates,
+        });
+      }
+
+      const patchMap = new Map(updates.map((u) => [u.id, u.patch]));
+      patchData((prev) => ({
+        ...prev,
+        resolutionNodes: prev.resolutionNodes.map((n) => {
+          const p = patchMap.get(n.id);
+          return p ? { ...n, ...p } : n;
+        }),
+      }));
+
+      try {
+        const responses = await Promise.all(
+          updates.map(({ id, patch }) =>
+            fetch(`/api/resolutions/nodes/${id}`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(patch),
+            })
+          )
+        );
+        if (responses.some((r) => !r.ok)) {
+          throw new Error("Patch failed");
+        }
+      } catch {
+        const rollbackMap = new Map(beforeSnapshot.map((b) => [b.id, b.patch]));
+        patchData((prev) => ({
+          ...prev,
+          resolutionNodes: prev.resolutionNodes.map((n) => {
+            const p = rollbackMap.get(n.id);
+            return p ? { ...n, ...p } : n;
+          }),
+        }));
+      }
     },
-    [refresh, pushHistory]
+    [patchData, pushHistory]
   );
 
   const patchNode = useCallback(
@@ -926,13 +977,22 @@ export function ResolutionsView() {
 
     setSelectedNodeIds([]);
     setBulkBusy(true);
+    patchData((prev) => ({
+      ...prev,
+      resolutionNodes: prev.resolutionNodes.filter(
+        (n) => !deletedIdSet.has(n.id)
+      ),
+      resolutionEdges: prev.resolutionEdges.filter(
+        (e) =>
+          !deletedIdSet.has(e.sourceNodeId) && !deletedIdSet.has(e.targetNodeId)
+      ),
+    }));
     try {
       await Promise.all(
         nodesSnapshot.map((n) =>
           fetch(`/api/resolutions/nodes/${n.id}`, { method: "DELETE" })
         )
       );
-      await refresh();
 
       if (bulkUndoTimerRef.current) {
         clearTimeout(bulkUndoTimerRef.current);
@@ -944,7 +1004,7 @@ export function ResolutionsView() {
     } finally {
       setBulkBusy(false);
     }
-  }, [selectedNodes, boardEdges, deleteWithUndo, refresh]);
+  }, [selectedNodes, boardEdges, deleteWithUndo, patchData]);
 
   const handleUndoBulkDelete = useCallback(async () => {
     if (!bulkUndo) return;
@@ -956,6 +1016,7 @@ export function ResolutionsView() {
     setBulkBusy(true);
     try {
       const idMap = new Map<string, string>();
+      const recreatedNodes: ResolutionNode[] = [];
       for (const n of snapshot.nodes) {
         const res = await fetch("/api/resolutions/nodes", {
           method: "POST",
@@ -977,15 +1038,17 @@ export function ResolutionsView() {
         if (res.ok) {
           const recreated = (await res.json()) as ResolutionNode;
           idMap.set(n.id, recreated.id);
+          recreatedNodes.push(recreated);
         }
       }
 
       // Reconecta setas originais entre os nós restaurados e os que permaneceram no quadro
+      const recreatedEdges: ResolutionEdge[] = [];
       await Promise.all(
-        snapshot.edges.map((e) => {
+        snapshot.edges.map(async (e) => {
           const srcId = idMap.get(e.sourceNodeId) ?? e.sourceNodeId;
           const tgtId = idMap.get(e.targetNodeId) ?? e.targetNodeId;
-          return fetch("/api/resolutions/edges", {
+          const res = await fetch("/api/resolutions/edges", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -994,16 +1057,24 @@ export function ResolutionsView() {
               targetNodeId: tgtId,
             }),
           });
+          if (res.ok) {
+            const edge = (await res.json()) as ResolutionEdge;
+            recreatedEdges.push(edge);
+          }
         })
       );
 
-      await refresh();
+      patchData((prev) => ({
+        ...prev,
+        resolutionNodes: [...prev.resolutionNodes, ...recreatedNodes],
+        resolutionEdges: [...prev.resolutionEdges, ...recreatedEdges],
+      }));
       setSelectedNodeIds(Array.from(idMap.values()));
       notify(`${snapshot.nodes.length} balões restaurados!`);
     } finally {
       setBulkBusy(false);
     }
-  }, [bulkUndo, refresh, notify]);
+  }, [bulkUndo, patchData, notify]);
 
   // Atalhos de teclado (Ctrl+Z, Ctrl+Y, Delete, Escape, H = Mão, V = Seleção)
   useEffect(() => {
@@ -1080,14 +1151,27 @@ export function ResolutionsView() {
     });
     setConnectingFromId(null);
     if (res.ok) {
+      const createdEdge = (await res.json()) as ResolutionEdge;
+      patchData((prev) => ({
+        ...prev,
+        resolutionEdges: [...prev.resolutionEdges, createdEdge],
+      }));
       notify("Seta conectada na rota!");
-      await refresh();
     }
   };
 
   const handleDeleteEdge = async (edgeId: string) => {
-    await fetch(`/api/resolutions/edges/${edgeId}`, { method: "DELETE" });
-    await refresh();
+    const prevEdges = allEdges;
+    patchData((prev) => ({
+      ...prev,
+      resolutionEdges: prev.resolutionEdges.filter((e) => e.id !== edgeId),
+    }));
+    const res = await fetch(`/api/resolutions/edges/${edgeId}`, {
+      method: "DELETE",
+    });
+    if (!res.ok) {
+      patchData((prev) => ({ ...prev, resolutionEdges: prevEdges }));
+    }
   };
 
   // --- AI Route Generator (com prévia editável antes de desenhar no mapa) ---
@@ -1167,13 +1251,20 @@ export function ResolutionsView() {
         throw new Error(j.error || "Erro ao desenhar rota no mapa");
       }
       const created = (await res.json().catch(() => ({}))) as {
-        nodes?: Array<{ x: number; y: number; width: number; height: number }>;
+        nodes?: ResolutionNode[];
+        edges?: ResolutionEdge[];
       };
       const parentForFrame = routePreview.parentNode;
       setRoutePreview(null);
       setSelectedNodeIds([]);
+      if (created.nodes?.length || created.edges?.length) {
+        patchData((prev) => ({
+          ...prev,
+          resolutionNodes: [...prev.resolutionNodes, ...(created.nodes ?? [])],
+          resolutionEdges: [...prev.resolutionEdges, ...(created.edges ?? [])],
+        }));
+      }
       notify(`${approved.length} passos desenhados no mapa pelo Ciro!`);
-      await refresh();
 
       const canvasEl = canvasRef.current;
       const cluster = [parentForFrame, ...(created.nodes ?? [])];
@@ -1229,9 +1320,20 @@ export function ResolutionsView() {
         const j = await res.json().catch(() => ({}));
         throw new Error(j.error || "Erro ao gerar dicas da IA");
       }
+      const tipJson = (await res.json().catch(() => ({}))) as {
+        node?: ResolutionNode | null;
+      };
+      if (tipJson.node) {
+        const updatedNode = tipJson.node;
+        patchData((prev) => ({
+          ...prev,
+          resolutionNodes: prev.resolutionNodes.map((n) =>
+            n.id === updatedNode.id ? updatedNode : n
+          ),
+        }));
+      }
       setExpandedListTips((prev) => ({ ...prev, [node.id]: true }));
       notify("Dicas da IA geradas para esta sub-meta!");
-      await refresh();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Erro ao gerar dicas");
     } finally {
@@ -1242,7 +1344,7 @@ export function ResolutionsView() {
   // --- Bridge to Tasks / Savings Goals ---
   const handleConvertToTask = async (node: ResolutionNode) => {
     const { userNotes } = splitResolutionNotes(node.notes);
-    await fetch("/api/tasks", {
+    const res = await fetch("/api/tasks", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -1252,7 +1354,13 @@ export function ResolutionsView() {
         priority: node.kind === "main" ? "high" : "medium",
       }),
     });
-    await refresh();
+    if (res.ok) {
+      const createdTask = (await res.json()) as TaskItem;
+      patchData((prev) => ({
+        ...prev,
+        tasks: [createdTask, ...prev.tasks],
+      }));
+    }
     notify(`"${node.title}" enviada para Tarefas!`);
   };
 
@@ -1267,8 +1375,12 @@ export function ResolutionsView() {
       }),
     });
     if (res.ok) {
-      const createdGoal = (await res.json()) as { id?: string };
+      const createdGoal = (await res.json()) as SavingsGoal;
       if (createdGoal?.id) {
+        patchData((prev) => ({
+          ...prev,
+          savingsGoals: [...prev.savingsGoals, createdGoal],
+        }));
         const parsed = splitResolutionNotes(node.notes);
         const combined = combineResolutionNotes(
           parsed.userNotes,
@@ -1284,7 +1396,6 @@ export function ResolutionsView() {
         return;
       }
     }
-    await refresh();
     notify(`"${node.title}" criada em Metas Financeiras!`);
   };
 
@@ -1800,6 +1911,20 @@ export function ResolutionsView() {
                       >
                         <Plus aria-hidden={true} className="h-3.5 w-3.5" />
                         <span>Quadro</span>
+                      </button>
+                    )}
+
+                    {activeBoard && !creatingBoard && (
+                      <button
+                        type="button"
+                        tabIndex={toolbarCollapsed ? -1 : 0}
+                        onClick={() => setConfirmDeleteBoard(activeBoard)}
+                        aria-label={`Excluir quadro ${activeBoard.title}`}
+                        title={`Excluir quadro "${activeBoard.title}"`}
+                        className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-[var(--clay-border)] bg-[var(--clay-bg)]/70 px-2.5 py-1 text-xs font-medium text-[var(--clay-ink)] transition hover:bg-[var(--clay-bg)]"
+                      >
+                        <Trash2 aria-hidden={true} className="h-3.5 w-3.5" />
+                        <span>Excluir quadro</span>
                       </button>
                     )}
                   </div>
@@ -3269,10 +3394,11 @@ export function ResolutionsView() {
                       item: target,
                     });
                   }}
-                  aria-label="Excluir card"
-                  className="rounded-xl border border-[var(--clay-border)] bg-[var(--clay-bg)] p-2.5 text-[var(--clay-ink)] hover:opacity-90"
+                  aria-label="Excluir resolução"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--clay-border)] bg-[var(--clay-bg)] px-3 py-2.5 text-xs font-semibold text-[var(--clay-ink)] hover:opacity-90"
                 >
                   <Trash2 aria-hidden={true} className="h-4 w-4" />
+                  <span>Excluir</span>
                 </button>
               </div>
             </aside>
@@ -3503,6 +3629,22 @@ export function ResolutionsView() {
                                       >
                                         + Tarefa
                                       </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void deleteWithUndo({
+                                            type: "resolution_node",
+                                            item: sub,
+                                          })
+                                        }
+                                        aria-label={`Excluir sub-meta ${sub.title}`}
+                                        className="rounded-lg p-1 text-[var(--ink-secondary)] hover:text-[var(--clay-ink)]"
+                                      >
+                                        <Trash2
+                                          aria-hidden={true}
+                                          className="h-3.5 w-3.5"
+                                        />
+                                      </button>
                                     </div>
                                   </div>
 
@@ -3551,15 +3693,30 @@ export function ResolutionsView() {
                           key={s.id}
                           className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs text-[var(--ink-primary)]"
                         >
-                          <span className="font-medium">{s.title}</span>
-                          <button
-                            type="button"
-                            onClick={() => setViewMode("canvas")}
-                            className="inline-flex items-center gap-1 font-semibold text-[var(--accent)] hover:underline"
-                          >
-                            <Unlink aria-hidden={true} className="h-3.5 w-3.5" />
-                            <span>Conectar no mapa</span>
-                          </button>
+                          <span className="truncate font-medium">{s.title}</span>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setViewMode("canvas")}
+                              className="inline-flex items-center gap-1 font-semibold text-[var(--accent)] hover:underline"
+                            >
+                              <Unlink aria-hidden={true} className="h-3.5 w-3.5" />
+                              <span>Conectar no mapa</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void deleteWithUndo({
+                                  type: "resolution_node",
+                                  item: s,
+                                })
+                              }
+                              aria-label={`Excluir sub-meta ${s.title}`}
+                              className="rounded-lg p-1 text-[var(--ink-secondary)] hover:text-[var(--clay-ink)]"
+                            >
+                              <Trash2 aria-hidden={true} className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -3577,13 +3734,14 @@ export function ResolutionsView() {
               >
                 Criar resoluções na Conversa
               </button>
-              {boards.length > 1 && (
+              {activeBoard && (
                 <button
                   type="button"
-                  onClick={() => void handleDeleteBoard(activeBoard.id)}
-                  className="font-semibold text-[var(--clay-ink)] hover:underline"
+                  onClick={() => setConfirmDeleteBoard(activeBoard)}
+                  className="inline-flex items-center gap-1 font-semibold text-[var(--clay-ink)] hover:underline"
                 >
-                  Excluir quadro &ldquo;{activeBoard.title}&rdquo;
+                  <Trash2 aria-hidden={true} className="h-3.5 w-3.5" />
+                  <span>Excluir quadro &ldquo;{activeBoard.title}&rdquo;</span>
                 </button>
               )}
             </div>
@@ -3909,6 +4067,67 @@ export function ResolutionsView() {
           </div>
         </div>
       )}
+      {/* Modal de confirmação para excluir quadro inteiro (via portal fora de .ciro-reveal) */}
+      {confirmDeleteBoard &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Confirmar exclusão do quadro ${confirmDeleteBoard.title}`}
+            onClick={() => setConfirmDeleteBoard(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--scrim)] p-4 backdrop-blur-[2px]"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="animate-msg-in w-full max-w-md rounded-3xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-popover)] sm:p-6"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h2 className="font-editorial text-lg font-medium text-[var(--ink-primary)]">
+                    Excluir quadro &ldquo;{confirmDeleteBoard.title}&rdquo;?
+                  </h2>
+                  <p className="mt-1 text-xs leading-relaxed text-[var(--ink-secondary)]">
+                    Todas as metas e conexões dentro deste quadro serão removidas
+                    permanentemente.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteBoard(null)}
+                  aria-label="Fechar confirmação"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+                >
+                  <X aria-hidden={true} className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteBoard(null)}
+                  className="min-h-[42px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-4 text-xs font-semibold text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetId = confirmDeleteBoard.id;
+                    const targetTitle = confirmDeleteBoard.title;
+                    setConfirmDeleteBoard(null);
+                    void handleDeleteBoard(targetId);
+                    notify(`Quadro "${targetTitle}" excluído.`);
+                  }}
+                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[var(--clay-ink)] px-4 text-xs font-semibold text-[var(--bg-surface)] transition hover:opacity-90"
+                >
+                  <Trash2 aria-hidden={true} className="h-3.5 w-3.5" />
+                  <span>Excluir quadro</span>
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

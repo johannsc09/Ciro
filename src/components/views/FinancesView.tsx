@@ -72,6 +72,8 @@ export function FinancesView() {
   const {
     data,
     refresh,
+    patchData,
+    updateProfileOptimistic,
     financeSubTab: subTab,
     setFinanceSubTab: setSubTab,
     toggleBillPaymentOptimistic,
@@ -192,6 +194,21 @@ export function FinancesView() {
 
     try {
       const shouldRecordTx = goalRecordTx[goal.id] ?? true;
+      const nextOptimisticAmount =
+        mode === "set"
+          ? Math.max(0, parsed)
+          : Math.max(
+              0,
+              goal.currentAmount + (mode === "add" ? parsed : -parsed)
+            );
+      patchData((prev) => ({
+        ...prev,
+        savingsGoals: prev.savingsGoals.map((g) =>
+          g.id === goal.id ? { ...g, currentAmount: nextOptimisticAmount } : g
+        ),
+      }));
+      setGoalBalanceDrafts((prev) => ({ ...prev, [goal.id]: "" }));
+
       const payload =
         mode === "set"
           ? { currentAmount: parsed }
@@ -207,9 +224,26 @@ export function FinancesView() {
       if (!res.ok) {
         throw new Error("Erro ao atualizar saldo");
       }
-      setGoalBalanceDrafts((prev) => ({ ...prev, [goal.id]: "" }));
-      await refresh();
+      const updatedGoal = (await res.json().catch(() => null)) as SavingsGoal | null;
+      if (updatedGoal?.id) {
+        patchData((prev) => ({
+          ...prev,
+          savingsGoals: prev.savingsGoals.map((g) =>
+            g.id === goal.id ? updatedGoal : g
+          ),
+        }));
+      }
+      if (mode !== "set" && shouldRecordTx) {
+        // Sincroniza em segundo plano o lançamento automático criado no servidor
+        void refresh().catch(() => {});
+      }
     } catch {
+      patchData((prev) => ({
+        ...prev,
+        savingsGoals: prev.savingsGoals.map((g) =>
+          g.id === goal.id ? goal : g
+        ),
+      }));
       setGoalActionNote((prev) => ({
         ...prev,
         [goal.id]: "Não foi possível atualizar o saldo agora.",
@@ -547,23 +581,17 @@ export function FinancesView() {
     setIncomeError(null);
     setSavingIncome(true);
     try {
-      const res = await fetch("/api/profile", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          monthlyIncomePersonal: Number(incomePersonalDraft.replace(",", ".")) || 0,
-          monthlyIncomeBusiness: Number(incomeBusinessDraft.replace(",", ".")) || 0,
-        }),
+      const result = await updateProfileOptimistic({
+        monthlyIncomePersonal: Number(incomePersonalDraft.replace(",", ".")) || 0,
+        monthlyIncomeBusiness: Number(incomeBusinessDraft.replace(",", ".")) || 0,
       });
-      if (!res.ok) {
-        const j = await res.json().catch(() => ({}));
+      if (!result.ok) {
         setIncomeError(
-          j.error || "Não foi possível salvar a renda fixa mensal."
+          result.error || "Não foi possível salvar a renda fixa mensal."
         );
         return;
       }
       setEditingIncome(false);
-      await refresh();
     } finally {
       setSavingIncome(false);
     }
@@ -573,7 +601,8 @@ export function FinancesView() {
     e.preventDefault();
     const amount = Number(txAmount.replace(",", "."));
     const isGoalTx = txKind === "goal_deposit" || txKind === "goal_withdraw";
-    if (!amount || !txDesc.trim()) return;
+    const cleanDesc = txDesc.trim();
+    if (!amount || !cleanDesc) return;
     if (isGoalTx && !txSavingsGoalId) return;
     const occurredAt = `${txDate}T12:00:00-03:00`;
     const txType: TransactionType =
@@ -581,27 +610,85 @@ export function FinancesView() {
     const linkedSubId =
       txKind === "expense" && txSubscriptionId ? txSubscriptionId : null;
     const linkedGoalId = isGoalTx ? txSavingsGoalId : null;
+    const category = txCategory.trim() || (isGoalTx ? "Metas" : "Outros");
 
-    await fetch("/api/transactions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        scope: txScope,
-        type: txType,
-        amount,
-        category: txCategory.trim() || (isGoalTx ? "Metas" : "Outros"),
-        description: txDesc.trim(),
-        subscriptionId: linkedSubId,
-        savingsGoalId: linkedGoalId,
-        occurredAt,
-      }),
-    });
+    const tempId = `__tmp_tx_${Date.now()}`;
+    const optimisticTx: Transaction = {
+      id: tempId,
+      userId: data?.profile.userId ?? "local",
+      scope: txScope,
+      type: txType,
+      amount,
+      category,
+      description: cleanDesc,
+      subscriptionId: linkedSubId,
+      savingsGoalId: linkedGoalId,
+      occurredAt,
+      createdAt: new Date().toISOString(),
+    };
+    const goalDelta = linkedGoalId
+      ? txType === "expense"
+        ? amount
+        : -amount
+      : 0;
+
     setTxAmount("");
     setTxDesc("");
     setTxSubscriptionId("");
     setTxSavingsGoalId("");
     setCreateTxOpen(false);
-    await refresh();
+
+    patchData((prev) => ({
+      ...prev,
+      transactions: [optimisticTx, ...prev.transactions],
+      savingsGoals: linkedGoalId
+        ? prev.savingsGoals.map((g) =>
+            g.id === linkedGoalId
+              ? { ...g, currentAmount: Math.max(0, g.currentAmount + goalDelta) }
+              : g
+          )
+        : prev.savingsGoals,
+    }));
+
+    try {
+      const res = await fetch("/api/transactions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          scope: txScope,
+          type: txType,
+          amount,
+          category,
+          description: cleanDesc,
+          subscriptionId: linkedSubId,
+          savingsGoalId: linkedGoalId,
+          occurredAt,
+        }),
+      });
+      if (!res.ok) throw new Error("Failed");
+      const created = (await res.json()) as Transaction;
+      patchData((prev) => ({
+        ...prev,
+        transactions: prev.transactions.map((t) =>
+          t.id === tempId ? created : t
+        ),
+      }));
+    } catch {
+      patchData((prev) => ({
+        ...prev,
+        transactions: prev.transactions.filter((t) => t.id !== tempId),
+        savingsGoals: linkedGoalId
+          ? prev.savingsGoals.map((g) =>
+              g.id === linkedGoalId
+                ? {
+                    ...g,
+                    currentAmount: Math.max(0, g.currentAmount - goalDelta),
+                  }
+                : g
+            )
+          : prev.savingsGoals,
+      }));
+    }
   };
 
   const handleUpdateTx = async (e: React.FormEvent) => {
@@ -610,7 +697,8 @@ export function FinancesView() {
     const amount = Number(editTxAmount.replace(",", "."));
     const isGoalTx =
       editTxKind === "goal_deposit" || editTxKind === "goal_withdraw";
-    if (!amount || !editTxDesc.trim()) return;
+    const cleanDesc = editTxDesc.trim();
+    if (!amount || !cleanDesc) return;
     if (isGoalTx && !editTxSavingsGoalId) return;
     const occurredAt = `${editTxDate}T12:00:00-03:00`;
     const editType: TransactionType =
@@ -622,25 +710,65 @@ export function FinancesView() {
         ? editTxSubscriptionId
         : null;
     const linkedGoalId = isGoalTx ? editTxSavingsGoalId : null;
+    const category = editTxCategory.trim() || (isGoalTx ? "Metas" : "Outros");
+
+    const originalTx = editingTx;
+    const updatedLocal: Transaction = {
+      ...originalTx,
+      scope: editTxScope,
+      type: editType,
+      amount,
+      category,
+      description: cleanDesc,
+      subscriptionId: linkedSubId,
+      savingsGoalId: linkedGoalId,
+      occurredAt,
+    };
 
     setSavingEditTx(true);
+    setEditingTx(null);
+    patchData((prev) => ({
+      ...prev,
+      transactions: prev.transactions.map((t) =>
+        t.id === originalTx.id ? updatedLocal : t
+      ),
+    }));
+
     try {
-      await fetch(`/api/transactions/${editingTx.id}`, {
+      const res = await fetch(`/api/transactions/${originalTx.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           scope: editTxScope,
           type: editType,
           amount,
-          category: editTxCategory.trim() || (isGoalTx ? "Metas" : "Outros"),
-          description: editTxDesc.trim(),
+          category,
+          description: cleanDesc,
           subscriptionId: linkedSubId,
           savingsGoalId: linkedGoalId,
           occurredAt,
         }),
       });
-      setEditingTx(null);
-      await refresh();
+      if (!res.ok) throw new Error("Failed");
+      const saved = (await res.json().catch(() => null)) as Transaction | null;
+      if (saved?.id) {
+        patchData((prev) => ({
+          ...prev,
+          transactions: prev.transactions.map((t) =>
+            t.id === originalTx.id ? saved : t
+          ),
+        }));
+      }
+      if (originalTx.savingsGoalId || linkedGoalId) {
+        void refresh().catch(() => {});
+      }
+    } catch {
+      patchData((prev) => ({
+        ...prev,
+        transactions: prev.transactions.map((t) =>
+          t.id === originalTx.id ? originalTx : t
+        ),
+      }));
     } finally {
       setSavingEditTx(false);
     }
@@ -680,59 +808,134 @@ export function FinancesView() {
   const handleCreateBill = async (e: React.FormEvent) => {
     e.preventDefault();
     const amount = Number(billAmount.replace(",", "."));
-    if (!amount || !billName.trim()) return;
+    const cleanName = billName.trim();
+    if (!amount || !cleanName) return;
 
-    await fetch("/api/subscriptions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        scope: billScope,
-        kind: billKind,
-        name: billName.trim(),
-        amount,
-        billingDay:
-          billKind === "budget"
-            ? 1
-            : Math.min(31, Math.max(1, Number(billDay) || 1)),
-        billingCycle: billCycle,
-        category:
-          billCategory.trim() || (billKind === "budget" ? "Estimativa" : "Fixas"),
-      }),
-    });
+    const dayVal =
+      billKind === "budget"
+        ? 1
+        : Math.min(31, Math.max(1, Number(billDay) || 1));
+    const catVal =
+      billCategory.trim() || (billKind === "budget" ? "Estimativa" : "Fixas");
+    const tempId = `__tmp_sub_${Date.now()}`;
+    const optimisticSub: Subscription = {
+      id: tempId,
+      userId: data?.profile.userId ?? "local",
+      scope: billScope,
+      kind: billKind,
+      name: cleanName,
+      amount,
+      billingDay: dayVal,
+      billingCycle: billCycle,
+      category: catVal,
+      active: true,
+      createdAt: new Date().toISOString(),
+    };
+
     setBillName("");
     setBillAmount("");
     setCreateBillOpen(false);
-    await refresh();
+    patchData((prev) => ({
+      ...prev,
+      subscriptions: [...prev.subscriptions, optimisticSub],
+    }));
+
+    try {
+      const res = await fetch("/api/subscriptions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          scope: billScope,
+          kind: billKind,
+          name: cleanName,
+          amount,
+          billingDay: dayVal,
+          billingCycle: billCycle,
+          category: catVal,
+        }),
+      });
+      if (!res.ok) throw new Error("Failed");
+      const created = (await res.json()) as Subscription;
+      patchData((prev) => ({
+        ...prev,
+        subscriptions: prev.subscriptions.map((s) =>
+          s.id === tempId ? created : s
+        ),
+      }));
+    } catch {
+      patchData((prev) => ({
+        ...prev,
+        subscriptions: prev.subscriptions.filter((s) => s.id !== tempId),
+      }));
+    }
   };
 
   const handleUpdateBill = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingBill) return;
     const amount = Number(editBillAmount.replace(",", "."));
-    if (!amount || !editBillName.trim()) return;
+    const cleanName = editBillName.trim();
+    if (!amount || !cleanName) return;
+
+    const originalBill = editingBill;
+    const dayVal =
+      editBillKind === "budget"
+        ? 1
+        : Math.min(31, Math.max(1, Number(editBillDay) || 1));
+    const catVal =
+      editBillCategory.trim() ||
+      (editBillKind === "budget" ? "Estimativa" : "Fixas");
+    const updatedLocal: Subscription = {
+      ...originalBill,
+      scope: editBillScope,
+      kind: editBillKind,
+      name: cleanName,
+      amount,
+      billingDay: dayVal,
+      billingCycle: editBillCycle,
+      category: catVal,
+    };
 
     setSavingEditBill(true);
+    setEditingBill(null);
+    patchData((prev) => ({
+      ...prev,
+      subscriptions: prev.subscriptions.map((s) =>
+        s.id === originalBill.id ? updatedLocal : s
+      ),
+    }));
+
     try {
-      await fetch(`/api/subscriptions/${editingBill.id}`, {
+      const res = await fetch(`/api/subscriptions/${originalBill.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           scope: editBillScope,
           kind: editBillKind,
-          name: editBillName.trim(),
+          name: cleanName,
           amount,
-          billingDay:
-            editBillKind === "budget"
-              ? 1
-              : Math.min(31, Math.max(1, Number(editBillDay) || 1)),
+          billingDay: dayVal,
           billingCycle: editBillCycle,
-          category:
-            editBillCategory.trim() ||
-            (editBillKind === "budget" ? "Estimativa" : "Fixas"),
+          category: catVal,
         }),
       });
-      setEditingBill(null);
-      await refresh();
+      if (!res.ok) throw new Error("Failed");
+      const saved = (await res.json().catch(() => null)) as Subscription | null;
+      if (saved?.id) {
+        patchData((prev) => ({
+          ...prev,
+          subscriptions: prev.subscriptions.map((s) =>
+            s.id === originalBill.id ? saved : s
+          ),
+        }));
+      }
+    } catch {
+      patchData((prev) => ({
+        ...prev,
+        subscriptions: prev.subscriptions.map((s) =>
+          s.id === originalBill.id ? originalBill : s
+        ),
+      }));
     } finally {
       setSavingEditBill(false);
     }
@@ -753,25 +956,58 @@ export function FinancesView() {
     e.preventDefault();
     const targetAmount = Number(goalTarget.replace(",", "."));
     const currentAmount = Number(goalCurrent.replace(",", ".")) || 0;
-    if (!targetAmount || !goalName.trim()) return;
+    const cleanName = goalName.trim();
+    if (!targetAmount || !cleanName) return;
 
-    await fetch("/api/goals", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        scope: goalScope,
-        name: goalName.trim(),
-        targetAmount,
-        currentAmount,
-        deadline: goalDeadline || null,
-      }),
-    });
+    const deadlineVal = goalDeadline || null;
+    const tempId = `__tmp_goal_${Date.now()}`;
+    const optimisticGoal: SavingsGoal = {
+      id: tempId,
+      userId: data?.profile.userId ?? "local",
+      scope: goalScope,
+      name: cleanName,
+      targetAmount,
+      currentAmount,
+      deadline: deadlineVal,
+      createdAt: new Date().toISOString(),
+    };
+
     setGoalName("");
     setGoalTarget("");
     setGoalCurrent("");
     setGoalDeadline("");
     setCreateGoalOpen(false);
-    await refresh();
+    patchData((prev) => ({
+      ...prev,
+      savingsGoals: [...prev.savingsGoals, optimisticGoal],
+    }));
+
+    try {
+      const res = await fetch("/api/goals", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          scope: goalScope,
+          name: cleanName,
+          targetAmount,
+          currentAmount,
+          deadline: deadlineVal,
+        }),
+      });
+      if (!res.ok) throw new Error("Failed");
+      const created = (await res.json()) as SavingsGoal;
+      patchData((prev) => ({
+        ...prev,
+        savingsGoals: prev.savingsGoals.map((g) =>
+          g.id === tempId ? created : g
+        ),
+      }));
+    } catch {
+      patchData((prev) => ({
+        ...prev,
+        savingsGoals: prev.savingsGoals.filter((g) => g.id !== tempId),
+      }));
+    }
   };
 
   const handleUpdateGoal = async (e: React.FormEvent) => {
@@ -779,23 +1015,58 @@ export function FinancesView() {
     if (!editingGoal) return;
     const targetAmount = Number(editGoalTarget.replace(",", "."));
     const currentAmount = Number(editGoalCurrent.replace(",", ".")) || 0;
-    if (!targetAmount || !editGoalName.trim()) return;
+    const cleanName = editGoalName.trim();
+    if (!targetAmount || !cleanName) return;
+
+    const originalGoal = editingGoal;
+    const deadlineVal = editGoalDeadline || null;
+    const updatedLocal: SavingsGoal = {
+      ...originalGoal,
+      name: cleanName,
+      scope: editGoalScope,
+      targetAmount,
+      currentAmount,
+      deadline: deadlineVal,
+    };
 
     setSavingEditGoal(true);
+    setEditingGoal(null);
+    patchData((prev) => ({
+      ...prev,
+      savingsGoals: prev.savingsGoals.map((g) =>
+        g.id === originalGoal.id ? updatedLocal : g
+      ),
+    }));
+
     try {
-      await fetch(`/api/goals/${editingGoal.id}`, {
+      const res = await fetch(`/api/goals/${originalGoal.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: editGoalName.trim(),
+          name: cleanName,
           scope: editGoalScope,
           targetAmount,
           currentAmount,
-          deadline: editGoalDeadline || null,
+          deadline: deadlineVal,
         }),
       });
-      setEditingGoal(null);
-      await refresh();
+      if (!res.ok) throw new Error("Failed");
+      const saved = (await res.json().catch(() => null)) as SavingsGoal | null;
+      if (saved?.id) {
+        patchData((prev) => ({
+          ...prev,
+          savingsGoals: prev.savingsGoals.map((g) =>
+            g.id === originalGoal.id ? saved : g
+          ),
+        }));
+      }
+    } catch {
+      patchData((prev) => ({
+        ...prev,
+        savingsGoals: prev.savingsGoals.map((g) =>
+          g.id === originalGoal.id ? originalGoal : g
+        ),
+      }));
     } finally {
       setSavingEditGoal(false);
     }
@@ -1981,12 +2252,32 @@ export function FinancesView() {
                         <button
                           type="button"
                           onClick={async () => {
-                            await fetch(`/api/subscriptions/${s.id}`, {
-                              method: "PATCH",
-                              headers: { "Content-Type": "application/json" },
-                              body: JSON.stringify({ active: !s.active }),
-                            });
-                            await refresh();
+                            const nextActive = !s.active;
+                            patchData((prev) => ({
+                              ...prev,
+                              subscriptions: prev.subscriptions.map((sub) =>
+                                sub.id === s.id
+                                  ? { ...sub, active: nextActive }
+                                  : sub
+                              ),
+                            }));
+                            try {
+                              const res = await fetch(`/api/subscriptions/${s.id}`, {
+                                method: "PATCH",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ active: nextActive }),
+                              });
+                              if (!res.ok) throw new Error("Failed");
+                            } catch {
+                              patchData((prev) => ({
+                                ...prev,
+                                subscriptions: prev.subscriptions.map((sub) =>
+                                  sub.id === s.id
+                                    ? { ...sub, active: s.active }
+                                    : sub
+                                ),
+                              }));
+                            }
                           }}
                           className="rounded-lg bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:opacity-85"
                         >

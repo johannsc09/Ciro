@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import {
   AudioLines,
   Award,
@@ -28,24 +29,82 @@ import {
 import { useTony } from "@/context/TonyContext";
 import { useTheme } from "@/context/ThemeContext";
 import { CiroMark } from "./CiroMark";
-import { CiroMemoryModal } from "./CiroMemoryModal";
-import { CommandPalette } from "./CommandPalette";
-import type { NavTab } from "@/types/domain";
+import type { FocusModule, NavTab } from "@/types/domain";
 import { createBrowserSupabaseClient } from "@/lib/supabase/client";
 import { NowDashboardView } from "./views/NowDashboardView";
-import { ChatView } from "./views/ChatView";
-import { FinancesView } from "./views/FinancesView";
-import { ResolutionsView } from "./views/ResolutionsView";
-import { TasksView } from "./views/TasksView";
-import { RemindersView } from "./views/RemindersView";
-import { HabitsView } from "./views/HabitsView";
-import { DietView } from "./views/DietView";
-import { JournalView } from "./views/JournalView";
-import { RewardsView } from "./views/RewardsView";
-import { WeeklySummaryView } from "./views/WeeklySummaryView";
-import { VoiceLiveOverlay } from "./voice/VoiceLiveOverlay";
 import { CiroCharacter } from "./ciro/CiroCharacter";
 import { CiroCompanion } from "./ciro/CiroCompanion";
+
+function ViewLoadingFallback() {
+  return (
+    <div className="flex h-full items-center justify-center bg-[var(--bg-canvas)] px-6">
+      <div className="flex flex-col items-center gap-2.5">
+        <div className="h-1 w-24 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+          <div className="animate-loading-bar h-full w-1/3 rounded-full bg-[var(--accent)]" />
+        </div>
+        <span className="text-xs text-[var(--ink-muted)]">Carregando...</span>
+      </div>
+    </div>
+  );
+}
+
+const ChatView = dynamic(
+  () => import("./views/ChatView").then((m) => m.ChatView),
+  { loading: () => <ViewLoadingFallback /> }
+);
+const FinancesView = dynamic(
+  () => import("./views/FinancesView").then((m) => m.FinancesView),
+  { loading: () => <ViewLoadingFallback /> }
+);
+const ResolutionsView = dynamic(
+  () => import("./views/ResolutionsView").then((m) => m.ResolutionsView),
+  { loading: () => <ViewLoadingFallback /> }
+);
+const TasksView = dynamic(
+  () => import("./views/TasksView").then((m) => m.TasksView),
+  { loading: () => <ViewLoadingFallback /> }
+);
+const RemindersView = dynamic(
+  () => import("./views/RemindersView").then((m) => m.RemindersView),
+  { loading: () => <ViewLoadingFallback /> }
+);
+const HabitsView = dynamic(
+  () => import("./views/HabitsView").then((m) => m.HabitsView),
+  { loading: () => <ViewLoadingFallback /> }
+);
+const DietView = dynamic(
+  () => import("./views/DietView").then((m) => m.DietView),
+  { loading: () => <ViewLoadingFallback /> }
+);
+const JournalView = dynamic(
+  () => import("./views/JournalView").then((m) => m.JournalView),
+  { loading: () => <ViewLoadingFallback /> }
+);
+const RewardsView = dynamic(
+  () => import("./views/RewardsView").then((m) => m.RewardsView),
+  { loading: () => <ViewLoadingFallback /> }
+);
+const WeeklySummaryView = dynamic(
+  () => import("./views/WeeklySummaryView").then((m) => m.WeeklySummaryView),
+  { loading: () => <ViewLoadingFallback /> }
+);
+const VoiceLiveOverlay = dynamic(
+  () => import("./voice/VoiceLiveOverlay").then((m) => m.VoiceLiveOverlay),
+  { ssr: false }
+);
+const CiroMemoryModal = dynamic(
+  () => import("./CiroMemoryModal").then((m) => m.CiroMemoryModal),
+  { ssr: false }
+);
+const CommandPalette = dynamic(
+  () => import("./CommandPalette").then((m) => m.CommandPalette),
+  { ssr: false }
+);
+const OnboardingWelcomeModal = dynamic(
+  () =>
+    import("./OnboardingWelcomeModal").then((m) => m.OnboardingWelcomeModal),
+  { ssr: false }
+);
 
 interface NavItemDef {
   id: NavTab;
@@ -84,7 +143,10 @@ export function AppShell() {
     loading,
     activeTab,
     setActiveTab,
+    voiceOpen,
     setVoiceOpen,
+    effectiveFocusModules,
+    needsOnboarding,
     dueToast,
     dismissDueToast,
     rewardToast,
@@ -95,6 +157,7 @@ export function AppShell() {
   } = useTony();
   const { theme, toggleTheme } = useTheme();
   const [moreOpen, setMoreOpen] = useState(false);
+  const [desktopMoreOpen, setDesktopMoreOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -102,10 +165,47 @@ export function AppShell() {
   const [hoveredNavIdx, setHoveredNavIdx] = useState<number | null>(null);
   const [hoveredVoice, setHoveredVoice] = useState(false);
   const moreTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const desktopMoreRef = useRef<HTMLDivElement | null>(null);
   const profileTriggerRef = useRef<HTMLButtonElement | null>(null);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
 
   const railExpanded = railInside || hoveredNavIdx !== null || hoveredVoice;
+
+  const focusModuleSet = useMemo(
+    () => new Set<string>(effectiveFocusModules),
+    [effectiveFocusModules]
+  );
+
+  const { primaryTopbarItems, secondaryTopbarItems } = useMemo(() => {
+    const primary: NavItemDef[] = [];
+    const secondary: NavItemDef[] = [];
+    for (const item of TOPBAR_ITEMS) {
+      if (focusModuleSet.has(item.id)) {
+        primary.push(item);
+      } else {
+        secondary.push(item);
+      }
+    }
+    return { primaryTopbarItems: primary, secondaryTopbarItems: secondary };
+  }, [focusModuleSet]);
+
+  const activeSecondaryTopbarItem = secondaryTopbarItems.find(
+    (item) => item.id === activeTab
+  );
+
+  const { mobileFocusItems, mobileExploreItems } = useMemo(() => {
+    const sheetItems = NAV_ITEMS.slice(4);
+    const focus: NavItemDef[] = [];
+    const explore: NavItemDef[] = [];
+    for (const item of sheetItems) {
+      if (focusModuleSet.has(item.id as FocusModule)) {
+        focus.push(item);
+      } else {
+        explore.push(item);
+      }
+    }
+    return { mobileFocusItems: focus, mobileExploreItems: explore };
+  }, [focusModuleSet]);
 
   // Atalho global Ctrl+K / Cmd+K para Paleta de Comandos e Busca
   useEffect(() => {
@@ -156,6 +256,28 @@ export function AppShell() {
       window.removeEventListener("mousedown", onPointerDown);
     };
   }, [profileOpen]);
+
+  // Fechar dropdown desktop "Mais" com Escape ou clique fora
+  useEffect(() => {
+    if (!desktopMoreOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDesktopMoreOpen(false);
+    };
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        desktopMoreRef.current &&
+        !desktopMoreRef.current.contains(e.target as Node)
+      ) {
+        setDesktopMoreOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("mousedown", onPointerDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("mousedown", onPointerDown);
+    };
+  }, [desktopMoreOpen]);
 
   const handleLogout = async () => {
     const supabase = createBrowserSupabaseClient();
@@ -400,46 +522,133 @@ export function AppShell() {
 
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Desktop Top Bar discreta: pílula de rotina + avatar de preferências/conta */}
+        {/* Desktop Top Bar discreta: pílula de focos + menu Mais + avatar */}
         <header className="relative z-20 hidden h-14 shrink-0 items-center justify-between gap-4 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-5 md:flex lg:px-7">
-          <nav
-            aria-label="Módulos de rotina"
-            className="flex min-w-0 items-center gap-1 overflow-x-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-rail)]/70 p-1"
-          >
-            {TOPBAR_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const active = activeTab === item.id;
-              return (
+          <div className="flex min-w-0 items-center gap-1.5">
+            {primaryTopbarItems.length > 0 && (
+              <nav
+                aria-label="Módulos de rotina"
+                className="flex min-w-0 items-center gap-1 overflow-x-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-rail)]/70 p-1"
+              >
+                {primaryTopbarItems.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setActiveTab(item.id)}
+                      aria-current={active ? "page" : undefined}
+                      className={`relative flex h-8 shrink-0 items-center gap-1.5 rounded-xl border px-2.5 text-[13px] font-medium transition duration-150 lg:px-3 ${
+                        active
+                          ? "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-xs"
+                          : "border-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      <Icon
+                        aria-hidden={true}
+                        className={`h-3.5 w-3.5 shrink-0 ${
+                          active ? "text-[var(--accent)]" : ""
+                        }`}
+                      />
+                      <span>{item.shortLabel ?? item.label}</span>
+                      {item.id === "reminders" && pendingRemindersCount > 0 && (
+                        <span
+                          aria-label={`${pendingRemindersCount} lembretes pendentes`}
+                          className="ml-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--accent)] px-1 text-[10px] font-bold leading-none text-[var(--accent-ink)] tabular-nums"
+                        >
+                          {pendingRemindersCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </nav>
+            )}
+
+            {secondaryTopbarItems.length > 0 && (
+              <div ref={desktopMoreRef} className="relative shrink-0">
                 <button
-                  key={item.id}
                   type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  aria-current={active ? "page" : undefined}
-                  className={`relative flex h-8 shrink-0 items-center gap-1.5 rounded-xl border px-2.5 text-[13px] font-medium transition duration-150 lg:px-3 ${
-                    active
+                  onClick={() => setDesktopMoreOpen((v) => !v)}
+                  aria-haspopup="menu"
+                  aria-expanded={desktopMoreOpen}
+                  className={`flex h-10 items-center gap-1.5 rounded-2xl border px-3 text-[13px] font-medium transition ${
+                    activeSecondaryTopbarItem || desktopMoreOpen
                       ? "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-xs"
-                      : "border-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--ink-primary)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-rail)]/70 text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
                   }`}
                 >
-                  <Icon
+                  {activeSecondaryTopbarItem ? (
+                    <>
+                      <activeSecondaryTopbarItem.icon
+                        aria-hidden={true}
+                        className="h-3.5 w-3.5 text-[var(--accent)]"
+                      />
+                      <span>
+                        {activeSecondaryTopbarItem.shortLabel ??
+                          activeSecondaryTopbarItem.label}
+                      </span>
+                    </>
+                  ) : (
+                    <span>Mais módulos</span>
+                  )}
+                  <ChevronDown
                     aria-hidden={true}
-                    className={`h-3.5 w-3.5 shrink-0 ${
-                      active ? "text-[var(--accent)]" : ""
+                    className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                      desktopMoreOpen ? "rotate-180" : ""
                     }`}
                   />
-                  <span>{item.shortLabel ?? item.label}</span>
-                  {item.id === "reminders" && pendingRemindersCount > 0 && (
-                    <span
-                      aria-label={`${pendingRemindersCount} lembretes pendentes`}
-                      className="ml-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--accent)] px-1 text-[10px] font-bold leading-none text-[var(--accent-ink)] tabular-nums"
-                    >
-                      {pendingRemindersCount}
-                    </span>
-                  )}
                 </button>
-              );
-            })}
-          </nav>
+
+                {desktopMoreOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Mais módulos"
+                    className="animate-msg-in absolute left-0 top-12 z-50 w-56 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1.5 shadow-[var(--shadow-popover)]"
+                  >
+                    <div className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
+                      Explorar mais
+                    </div>
+                    {secondaryTopbarItems.map((item) => {
+                      const Icon = item.icon;
+                      const active = activeTab === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setActiveTab(item.id);
+                            setDesktopMoreOpen(false);
+                          }}
+                          className={`mt-0.5 flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium transition ${
+                            active
+                              ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                              : "text-[var(--ink-primary)] hover:bg-[var(--bg-surface-hover)]"
+                          }`}
+                        >
+                          <span className="flex items-center gap-2">
+                            <Icon
+                              aria-hidden={true}
+                              className="h-3.5 w-3.5 text-[var(--accent)]"
+                            />
+                            <span>{item.label}</span>
+                          </span>
+                          {item.id === "reminders" &&
+                            pendingRemindersCount > 0 && (
+                              <span className="rounded-full bg-[var(--accent)] px-1.5 py-0.5 text-[10px] font-bold leading-none text-[var(--accent-ink)] tabular-nums">
+                                {pendingRemindersCount}
+                              </span>
+                            )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
 
           {/* Pílula discreta de Pontos de Ritmo + Busca rápida (Ctrl+K) + Avatar */}
           <div className="flex shrink-0 items-center gap-2">
@@ -755,34 +964,77 @@ export function AppShell() {
                 <X aria-hidden={true} className="h-5 w-5" />
               </button>
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
-              {NAV_ITEMS.slice(4).map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setActiveTab(item.id);
-                      setMoreOpen(false);
-                    }}
-                    aria-current={active ? "page" : undefined}
-                    className={`flex min-h-[48px] items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-left text-sm font-medium transition ${
-                      active
-                        ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                        : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--ink-primary)] hover:border-[var(--border-strong)]"
-                    }`}
-                  >
-                    <Icon
-                      aria-hidden={true}
-                      className="h-4 w-4 shrink-0 text-[var(--accent)]"
-                    />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
-            </div>
+            {mobileFocusItems.length > 0 && (
+              <div className="mb-3.5">
+                <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--accent)]">
+                  Seus focos
+                </p>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {mobileFocusItems.map((item) => {
+                    const Icon = item.icon;
+                    const active = activeTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveTab(item.id);
+                          setMoreOpen(false);
+                        }}
+                        aria-current={active ? "page" : undefined}
+                        className={`flex min-h-[48px] items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-left text-sm font-medium transition ${
+                          active
+                            ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                            : "border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--ink-primary)] hover:border-[var(--accent)]"
+                        }`}
+                      >
+                        <Icon
+                          aria-hidden={true}
+                          className="h-4 w-4 shrink-0 text-[var(--accent)]"
+                        />
+                        <span className="truncate">{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {mobileExploreItems.length > 0 && (
+              <div>
+                <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
+                  {mobileFocusItems.length > 0 ? "Explorar mais" : "Módulos"}
+                </p>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {mobileExploreItems.map((item) => {
+                    const Icon = item.icon;
+                    const active = activeTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveTab(item.id);
+                          setMoreOpen(false);
+                        }}
+                        aria-current={active ? "page" : undefined}
+                        className={`flex min-h-[48px] items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-left text-sm font-medium transition ${
+                          active
+                            ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+                        }`}
+                      >
+                        <Icon
+                          aria-hidden={true}
+                          className="h-4 w-4 shrink-0 text-[var(--ink-secondary)]"
+                        />
+                        <span className="truncate">{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <button
               type="button"
@@ -928,19 +1180,24 @@ export function AppShell() {
         </div>
       )}
 
-      <CiroMemoryModal
-        open={memoryOpen}
-        onClose={() => {
-          setMemoryOpen(false);
-          profileTriggerRef.current?.focus();
-        }}
-      />
-      <CommandPalette
-        open={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
-        onOpenMemory={() => setMemoryOpen(true)}
-      />
-      <VoiceLiveOverlay />
+      {memoryOpen && (
+        <CiroMemoryModal
+          open={memoryOpen}
+          onClose={() => {
+            setMemoryOpen(false);
+            profileTriggerRef.current?.focus();
+          }}
+        />
+      )}
+      {paletteOpen && (
+        <CommandPalette
+          open={paletteOpen}
+          onClose={() => setPaletteOpen(false)}
+          onOpenMemory={() => setMemoryOpen(true)}
+        />
+      )}
+      {voiceOpen && <VoiceLiveOverlay />}
+      {needsOnboarding && <OnboardingWelcomeModal />}
       <CiroCompanion />
     </div>
   );

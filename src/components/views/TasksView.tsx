@@ -11,7 +11,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useTony } from "@/context/TonyContext";
-import type { TaskPriority, TaskStatus } from "@/types/domain";
+import type { TaskItem, TaskPriority, TaskStatus } from "@/types/domain";
 
 const PRIORITY_BADGE: Record<TaskPriority, string> = {
   high: "bg-[var(--clay-bg)] text-[var(--clay-ink)] border-[var(--clay-border)]",
@@ -27,7 +27,7 @@ const PRIORITY_LABEL: Record<TaskPriority, string> = {
 };
 
 export function TasksView() {
-  const { data, refresh, setTaskStatusOptimistic, deleteWithUndo } = useTony();
+  const { data, patchData, setTaskStatusOptimistic, deleteWithUndo } = useTony();
   const [viewMode, setViewMode] = useState<"list" | "kanban" | "calendar">(
     "kanban"
   );
@@ -39,19 +39,49 @@ export function TasksView() {
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim()) return;
-    await fetch("/api/tasks", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        title: title.trim(),
-        priority,
-        dueDate: dueDate || null,
-      }),
-    });
+    const cleanTitle = title.trim();
+    if (!cleanTitle) return;
+    const due = dueDate || null;
+    const tempId = `__tmp_task_${Date.now()}`;
+    const nowIso = new Date().toISOString();
+    const optimistic: TaskItem = {
+      id: tempId,
+      userId: data?.profile.userId ?? "local",
+      title: cleanTitle,
+      description: "",
+      status: "todo",
+      priority,
+      dueDate: due,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
     setTitle("");
     setDueDate("");
-    await refresh();
+    patchData((prev) => ({ ...prev, tasks: [optimistic, ...prev.tasks] }));
+
+    try {
+      const res = await fetch("/api/tasks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: cleanTitle,
+          priority,
+          dueDate: due,
+        }),
+      });
+      if (!res.ok) throw new Error("Failed");
+      const created = (await res.json()) as TaskItem;
+      patchData((prev) => ({
+        ...prev,
+        tasks: prev.tasks.map((t) => (t.id === tempId ? created : t)),
+      }));
+    } catch {
+      patchData((prev) => ({
+        ...prev,
+        tasks: prev.tasks.filter((t) => t.id !== tempId),
+      }));
+    }
   };
 
   const setStatus = (id: string, status: TaskStatus) => {

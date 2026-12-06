@@ -30,7 +30,7 @@ const REC_LABELS: Record<ReminderRecurrence, string> = {
 };
 
 export function RemindersView() {
-  const { data, refresh, toggleReminderOptimistic, deleteWithUndo } = useTony();
+  const { data, patchData, toggleReminderOptimistic, deleteWithUndo } = useTony();
   const [title, setTitle] = useState("");
   const [dateTime, setDateTime] = useState("");
   const [recurrence, setRecurrence] = useState<ReminderRecurrence>("once");
@@ -77,19 +77,50 @@ export function RemindersView() {
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || !dateTime) return;
-    await fetch("/api/reminders", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        title: title.trim(),
-        remindAt: new Date(dateTime).toISOString(),
-        recurrence,
-      }),
-    });
+    const cleanTitle = title.trim();
+    if (!cleanTitle || !dateTime) return;
+    const remindIso = new Date(dateTime).toISOString();
+    const tempId = `__tmp_rem_${Date.now()}`;
+    const optimistic: ReminderItem = {
+      id: tempId,
+      userId: data?.profile.userId ?? "local",
+      title: cleanTitle,
+      remindAt: remindIso,
+      recurrence,
+      completed: false,
+      createdAt: new Date().toISOString(),
+    };
     setTitle("");
     setDateTime("");
-    await refresh();
+    patchData((prev) => ({
+      ...prev,
+      reminders: [...prev.reminders, optimistic].sort((a, b) =>
+        a.remindAt.localeCompare(b.remindAt)
+      ),
+    }));
+
+    try {
+      const res = await fetch("/api/reminders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: cleanTitle,
+          remindAt: remindIso,
+          recurrence,
+        }),
+      });
+      if (!res.ok) throw new Error("Failed");
+      const created = (await res.json()) as ReminderItem;
+      patchData((prev) => ({
+        ...prev,
+        reminders: prev.reminders.map((r) => (r.id === tempId ? created : r)),
+      }));
+    } catch {
+      patchData((prev) => ({
+        ...prev,
+        reminders: prev.reminders.filter((r) => r.id !== tempId),
+      }));
+    }
   };
 
   const handleCompleteReminder = async (r: ReminderItem) => {
@@ -105,12 +136,30 @@ export function RemindersView() {
     id: string,
     nextRec: ReminderRecurrence
   ) => {
-    await fetch(`/api/reminders/${id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ recurrence: nextRec }),
-    });
-    await refresh();
+    const prevRec = reminders.find((r) => r.id === id)?.recurrence;
+    patchData((prev) => ({
+      ...prev,
+      reminders: prev.reminders.map((r) =>
+        r.id === id ? { ...r, recurrence: nextRec } : r
+      ),
+    }));
+    try {
+      const res = await fetch(`/api/reminders/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ recurrence: nextRec }),
+      });
+      if (!res.ok) throw new Error("Failed");
+    } catch {
+      if (prevRec) {
+        patchData((prev) => ({
+          ...prev,
+          reminders: prev.reminders.map((r) =>
+            r.id === id ? { ...r, recurrence: prevRec } : r
+          ),
+        }));
+      }
+    }
   };
 
   const requestNotifications = async () => {

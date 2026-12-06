@@ -403,7 +403,7 @@ export function RewardsView() {
         )}
 
         {/* Nota discreta recolhível sobre ritmo justo */}
-        <details className="w-full min-w-0 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs text-[var(--ink-secondary)]">
+        <details className="ciro-reveal ciro-reveal-3 w-full min-w-0 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs text-[var(--ink-secondary)]">
           <summary className="font-semibold text-[var(--ink-primary)]">
             Como funciona o ritmo justo de pontos e cosméticos
           </summary>
@@ -422,7 +422,7 @@ export function RewardsView() {
 
         {/* SUB-ABA 1: RECOMPENSAS PESSOAIS */}
         {subTab === "rewards" && (
-          <div className="ciro-reveal ciro-reveal-3 space-y-6">
+          <div className="ciro-reveal ciro-reveal-4 space-y-6">
             {/* Destaque do Próximo Alvo Fixado */}
             {pinnedItem && (() => {
               const linkedNode = pinnedItem.linkedResolutionNodeId
@@ -917,7 +917,7 @@ export function RewardsView() {
 
         {/* SUB-ABA 2: INVENTÁRIO DO CIRO (CORPO COMPLETO + PRÉVIA MEIO-CORPO) */}
         {subTab === "inventory" && (
-          <div className="ciro-reveal ciro-reveal-3 grid items-start gap-6 lg:grid-cols-[290px_minmax(0,1fr)]">
+          <div className="ciro-reveal ciro-reveal-4 grid items-start gap-6 lg:grid-cols-[290px_minmax(0,1fr)]">
             {/* Palco do Ciro (Corpo Completo, olhar fixo!) */}
             <div className="flex w-full min-w-0 flex-col items-center rounded-3xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-5 text-center lg:sticky lg:top-6">
               <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1 text-[11px] font-semibold text-[var(--ink-secondary)]">
@@ -1153,7 +1153,7 @@ export function RewardsView() {
 
         {/* SUB-ABA 3: MARCOS EDITORIAIS E EXTRATO */}
         {subTab === "milestones" && (
-          <div className="ciro-reveal ciro-reveal-3 space-y-6">
+          <div className="ciro-reveal ciro-reveal-4 space-y-6">
             <div className="space-y-3">
               <div>
                 <h2 className="font-editorial text-xl font-medium text-[var(--ink-primary)]">

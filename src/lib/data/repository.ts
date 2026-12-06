@@ -8,6 +8,7 @@ import type {
   CreditCard,
   EquippedCosmetics,
   FinanceScope,
+  FocusModule,
   Habit,
   HabitLog,
   HabitWithStats,
@@ -169,6 +170,10 @@ export async function getPromptContext(
           typeof p.ciro_equipped_cosmetics === "object"
             ? (p.ciro_equipped_cosmetics as EquippedCosmetics)
             : {},
+        onboardingCompleted: Boolean(p.onboarding_completed ?? false),
+        focusModules: Array.isArray(p.focus_modules)
+          ? (p.focus_modules as FocusModule[])
+          : null,
       }
     : {
         userId,
@@ -187,6 +192,8 @@ export async function getPromptContext(
         dailyBriefingDate: null,
         dailyBriefingText: null,
         equippedCosmetics: {},
+        onboardingCompleted: false,
+        focusModules: null,
       };
 
   const habits: Habit[] = (habitsRes.data ?? []).map((h) => ({
@@ -409,6 +416,10 @@ export async function getOverview(
           typeof p.ciro_equipped_cosmetics === "object"
             ? (p.ciro_equipped_cosmetics as EquippedCosmetics)
             : {},
+        onboardingCompleted: Boolean(p.onboarding_completed ?? false),
+        focusModules: Array.isArray(p.focus_modules)
+          ? (p.focus_modules as FocusModule[])
+          : null,
       }
     : {
         userId,
@@ -427,6 +438,8 @@ export async function getOverview(
         dailyBriefingDate: null,
         dailyBriefingText: null,
         equippedCosmetics: {},
+        onboardingCompleted: false,
+        focusModules: null,
       };
 
   const habits: Habit[] = (habitsRes.data ?? []).map((h) => ({
@@ -742,6 +755,39 @@ export async function getLastInteractionId(
     .limit(1)
     .maybeSingle();
   return data?.interaction_id ?? null;
+}
+
+export async function getRecentChatMessages(
+  userId: string,
+  limit = 12
+): Promise<ChatMessage[]> {
+  if (isLocalMode(userId)) {
+    const store = readLocalStore();
+    return store.messages.slice(-limit);
+  }
+
+  const supabase = await getDb();
+  const { data, error } = await supabase
+    .from("messages")
+    .select("*")
+    .eq("user_id", userId)
+    .order("created_at", { ascending: false })
+    .limit(limit);
+  if (error || !data) return [];
+
+  return data
+    .reverse()
+    .map((m) => ({
+      id: m.id,
+      userId: m.user_id,
+      role: m.role,
+      content: m.content,
+      mediaType: m.media_type,
+      mediaUrl: m.media_url,
+      toolActions: Array.isArray(m.tool_actions) ? m.tool_actions : [],
+      interactionId: m.interaction_id,
+      createdAt: m.created_at,
+    }));
 }
 
 export async function clearChatMessages(userId: string): Promise<void> {
@@ -1657,6 +1703,8 @@ export async function updateUserProfile(
     aiTone: AiTone;
     dailyBriefingDate: string | null;
     dailyBriefingText: string | null;
+    onboardingCompleted: boolean;
+    focusModules: FocusModule[] | null;
   }>
 ): Promise<UserProfile> {
   if (isLocalMode(userId)) {
@@ -1682,6 +1730,10 @@ export async function updateUserProfile(
         store.profile.dailyBriefingDate = patch.dailyBriefingDate;
       if (patch.dailyBriefingText !== undefined)
         store.profile.dailyBriefingText = patch.dailyBriefingText;
+      if (patch.onboardingCompleted !== undefined)
+        store.profile.onboardingCompleted = patch.onboardingCompleted;
+      if (patch.focusModules !== undefined)
+        store.profile.focusModules = patch.focusModules;
       return store.profile;
     });
   }
@@ -1711,6 +1763,10 @@ export async function updateUserProfile(
     payload.daily_briefing_date = patch.dailyBriefingDate;
   if (patch.dailyBriefingText !== undefined)
     payload.daily_briefing_text = patch.dailyBriefingText;
+  if (patch.onboardingCompleted !== undefined)
+    payload.onboarding_completed = patch.onboardingCompleted;
+  if (patch.focusModules !== undefined)
+    payload.focus_modules = patch.focusModules;
 
   const { data, error } = await supabase
     .from("profiles")
@@ -1734,6 +1790,15 @@ export async function updateUserProfile(
     aiTone: (data.ai_tone as AiTone | undefined) ?? "equilibrado",
     dailyBriefingDate: data.daily_briefing_date ?? null,
     dailyBriefingText: data.daily_briefing_text ?? null,
+    equippedCosmetics:
+      data.ciro_equipped_cosmetics &&
+      typeof data.ciro_equipped_cosmetics === "object"
+        ? (data.ciro_equipped_cosmetics as EquippedCosmetics)
+        : {},
+    onboardingCompleted: Boolean(data.onboarding_completed ?? false),
+    focusModules: Array.isArray(data.focus_modules)
+      ? (data.focus_modules as FocusModule[])
+      : null,
   };
 }
 
@@ -1885,7 +1950,9 @@ export async function updateTask(
     createdAt: data.created_at,
     updatedAt: data.updated_at,
   };
-  await syncTaskReward(userId, updatedTask);
+  if (patch.status !== undefined || patch.priority !== undefined || updatedTask.status === "done") {
+    await syncTaskReward(userId, updatedTask);
+  }
   return updatedTask;
 }
 
@@ -3113,7 +3180,10 @@ export async function updateResolutionNode(
     createdAt: data.created_at,
     updatedAt: data.updated_at,
   };
-  if (patch.completed !== undefined || patch.kind !== undefined || patch.title !== undefined) {
+  if (
+    patch.completed !== undefined ||
+    (updatedNode.completed && (patch.kind !== undefined || patch.title !== undefined))
+  ) {
     await syncResolutionNodeReward(userId, updatedNode);
   }
   return updatedNode;

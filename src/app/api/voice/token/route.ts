@@ -2,9 +2,11 @@ import { NextResponse } from "next/server";
 import { GoogleGenAI, Modality } from "@google/genai";
 import { requireSession } from "@/lib/api-auth";
 import { isGeminiConfigured } from "@/lib/supabase/config";
-import { getOverview } from "@/lib/data/repository";
+import { getPromptContext } from "@/lib/data/repository";
 import { buildTonySystemPrompt } from "@/lib/ai/system-prompt";
 import { getLiveFunctionDeclarations } from "@/lib/ai/tools";
+
+const CIRO_MALE_VOICE_NAME = "Charon";
 
 export async function POST() {
   const auth = await requireSession();
@@ -22,15 +24,11 @@ export async function POST() {
   }
 
   try {
-    const overview = await getOverview(auth.session.userId, {
-      storageMode: auth.session.storageMode,
-      aiMode: "gemini",
-      authenticated: true,
-    });
+    const { profile, habits } = await getPromptContext(auth.session.userId);
 
     const systemInstruction = `${buildTonySystemPrompt(
-      overview.profile,
-      overview.habits
+      profile,
+      habits
     )}
 
 MODO VOZ EM TEMPO REAL:
@@ -56,6 +54,13 @@ MODO VOZ EM TEMPO REAL:
           config: {
             sessionResumption: {},
             responseModalities: [Modality.AUDIO],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: {
+                  voiceName: CIRO_MALE_VOICE_NAME,
+                },
+              },
+            },
             systemInstruction: {
               parts: [{ text: systemInstruction }],
             },
@@ -70,6 +75,7 @@ MODO VOZ EM TEMPO REAL:
     return NextResponse.json({
       token: token.name,
       model: "gemini-3.8-live",
+      voiceName: CIRO_MALE_VOICE_NAME,
       systemInstruction,
       functionDeclarations,
     });

@@ -22,6 +22,16 @@ export type JournalEntryType = "journal" | "note";
 
 export type AiTone = "direto" | "equilibrado" | "acolhedor";
 
+export type FocusModule =
+  | "finances"
+  | "tasks"
+  | "reminders"
+  | "habits"
+  | "resolutions"
+  | "diet"
+  | "journal"
+  | "rewards";
+
 export interface UserProfile {
   userId: string;
   displayName: string;
@@ -39,6 +49,8 @@ export interface UserProfile {
   dailyBriefingDate?: string | null;
   dailyBriefingText?: string | null;
   equippedCosmetics?: EquippedCosmetics;
+  onboardingCompleted?: boolean;
+  focusModules?: FocusModule[] | null;
 }
 
 export interface ToolActionCard {

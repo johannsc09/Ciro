@@ -21,15 +21,31 @@ import {
   RefreshCw,
   Repeat,
   Send,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Target,
   Utensils,
+  X,
 } from "lucide-react";
-import { useTony } from "@/context/TonyContext";
+import { DEFAULT_FOCUS_MODULES, useTony } from "@/context/TonyContext";
 import { CiroCharacter } from "@/components/ciro/CiroCharacter";
+import { EditorModal } from "@/components/ui/EditorModal";
+import { FOCUS_MODULE_BY_ID, FOCUS_MODULES_META } from "@/lib/focus-modules";
 import { isRewardReadyToRedeem } from "@/lib/rewards/engine";
 import { computeGoalPace, formatDeadlineBR } from "@/lib/finances/goal-pace";
+import type { FocusModule } from "@/types/domain";
+
+const FIRST_STEPS_DISMISSED_KEY = "ciro_first_steps_dismissed_v1";
+
+function isFirstStepsDismissed(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(FIRST_STEPS_DISMISSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 function formatBRL(v: number) {
   return new Intl.NumberFormat("pt-BR", {
@@ -58,8 +74,17 @@ export function NowDashboardView() {
     setTaskStatusOptimistic,
     toggleBillPaymentOptimistic,
     redeemRewardOptimistic,
+    hasAnyUserData,
+    effectiveFocusModules,
+    updateFocusModules,
   } = useTony();
   const [redeemingPinned, setRedeemingPinned] = useState(false);
+  const [customizeOpen, setCustomizeOpen] = useState(false);
+  const [draftFocusModules, setDraftFocusModules] = useState<FocusModule[]>([]);
+  const [savingFocus, setSavingFocus] = useState(false);
+  const [firstStepsDismissed, setFirstStepsDismissed] = useState(() =>
+    isFirstStepsDismissed()
+  );
   const [quickPrompt, setQuickPrompt] = useState("");
   const [chatExpanded, setChatExpanded] = useState(false);
   const [financePreviewTab, setFinancePreviewTab] = useState<
@@ -141,12 +166,12 @@ export function NowDashboardView() {
   }, []);
 
   useEffect(() => {
-    if (!data) return;
+    if (!data || !hasAnyUserData) return;
     if (cachedBriefing) return;
     if (briefingRequestedDayRef.current === todayKey) return;
     briefingRequestedDayRef.current = todayKey;
     void fetchDailyBriefing(false);
-  }, [data, cachedBriefing, todayKey, fetchDailyBriefing]);
+  }, [data, hasAnyUserData, cachedBriefing, todayKey, fetchDailyBriefing]);
 
   const todayFormatted = useMemo(
     () =>
@@ -483,9 +508,149 @@ export function NowDashboardView() {
     }
   };
 
+  const focusSet = useMemo(
+    () => new Set<FocusModule>(effectiveFocusModules),
+    [effectiveFocusModules]
+  );
+
+  const hasUserMessage = useMemo(
+    () => (data?.messages.some((m) => m.role === "user") ?? false),
+    [data?.messages]
+  );
+
+  const moduleHasData: Record<FocusModule, boolean> = useMemo(
+    () => ({
+      finances:
+        (data?.transactions.length ?? 0) > 0 ||
+        (data?.subscriptions.length ?? 0) > 0 ||
+        (data?.savingsGoals.length ?? 0) > 0 ||
+        (data?.creditCards.length ?? 0) > 0 ||
+        (data?.profile.monthlyIncomePersonal ?? 0) > 0 ||
+        (data?.profile.monthlyIncomeBusiness ?? 0) > 0,
+      tasks: (data?.tasks.length ?? 0) > 0,
+      reminders: (data?.reminders.length ?? 0) > 0,
+      habits: (data?.habits.length ?? 0) > 0,
+      resolutions:
+        (data?.resolutionBoards.length ?? 0) > 0 ||
+        (data?.resolutionNodes.length ?? 0) > 0,
+      diet: (data?.meals.length ?? 0) > 0,
+      journal: (data?.journalEntries.length ?? 0) > 0,
+      rewards: Boolean(rewardCardStats.pinned),
+    }),
+    [data, rewardCardStats.pinned]
+  );
+
+  const showFinances = focusSet.has("finances") || moduleHasData.finances;
+  const showHabits = focusSet.has("habits") || habitStats.total > 0;
+  const showTasks = focusSet.has("tasks") || taskStats.pendingCount > 0;
+  const showReminders =
+    focusSet.has("reminders") || upcomingReminders.length > 0;
+  const showResolutions =
+    focusSet.has("resolutions") || resolutionStats.total > 0;
+  const showDiet = focusSet.has("diet") || dietStats.mealsCount > 0;
+  const showJournal = focusSet.has("journal") || Boolean(latestJournal);
+  const showRewards =
+    focusSet.has("rewards") || Boolean(rewardCardStats.pinned);
+
+  const hasLeftColumn = showHabits || showTasks || showReminders;
+  const hasRightColumn =
+    showFinances || showResolutions || showDiet || showJournal;
+
+  const firstSteps = useMemo(() => {
+    const chosen = effectiveFocusModules.slice(0, 2);
+    const items: Array<{
+      id: string;
+      label: string;
+      done: boolean;
+      cta: string;
+      target: "chat_focus" | FocusModule;
+    }> = [
+      {
+        id: "first-chat",
+        label: "Mandar sua primeira mensagem para o Ciro",
+        done: hasUserMessage,
+        cta: "Falar agora",
+        target: "chat_focus",
+      },
+    ];
+    for (const mod of chosen) {
+      const meta = FOCUS_MODULE_BY_ID[mod];
+      if (!meta) continue;
+      items.push({
+        id: `first-${mod}`,
+        label: meta.firstStepLabel,
+        done: moduleHasData[mod],
+        cta: meta.firstStepCta,
+        target: mod,
+      });
+    }
+    return items;
+  }, [effectiveFocusModules, hasUserMessage, moduleHasData]);
+
+  const handleFirstStepClick = (target: "chat_focus" | FocusModule) => {
+    if (target === "chat_focus") {
+      setChatExpanded(true);
+      promptInputRef.current?.focus();
+      return;
+    }
+    setActiveTab(target);
+  };
+
+  const completedFirstSteps = firstSteps.filter((s) => s.done).length;
+  const activeModulesWithDataCount = Object.values(moduleHasData).filter(
+    Boolean
+  ).length;
+  const showFirstStepsCard =
+    Boolean(data) &&
+    !firstStepsDismissed &&
+    completedFirstSteps < firstSteps.length &&
+    activeModulesWithDataCount < 3;
+
+  const dismissFirstSteps = () => {
+    setFirstStepsDismissed(true);
+    try {
+      window.localStorage.setItem(FIRST_STEPS_DISMISSED_KEY, "1");
+    } catch {
+      // localStorage indisponível
+    }
+  };
+
+  const openCustomizeModal = () => {
+    setDraftFocusModules([...effectiveFocusModules]);
+    setCustomizeOpen(true);
+  };
+
+  const toggleDraftFocus = (mod: FocusModule) => {
+    setDraftFocusModules((prev) =>
+      prev.includes(mod) ? prev.filter((m) => m !== mod) : [...prev, mod]
+    );
+  };
+
+  const handleSaveCustomize = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingFocus(true);
+    try {
+      await updateFocusModules(
+        draftFocusModules.length > 0 ? draftFocusModules : DEFAULT_FOCUS_MODULES
+      );
+      setCustomizeOpen(false);
+    } finally {
+      setSavingFocus(false);
+    }
+  };
+
+  const visibleKpis = useMemo(() => {
+    const list: Array<"finances" | "habits" | "tasks" | "diet"> = [];
+    if (showFinances) list.push("finances");
+    if (showHabits) list.push("habits");
+    if (showTasks) list.push("tasks");
+    if (showDiet) list.push("diet");
+    return list;
+  }, [showFinances, showHabits, showTasks, showDiet]);
+
   return (
     <div className="h-full overflow-y-auto px-4 py-6 sm:px-8 sm:py-8">
-      <div className="mx-auto max-w-5xl space-y-7">
+      <div className="mx-auto max-w-5xl space-y-6 sm:space-y-7">
         {/* Cabeçalho editorial + ponto focal único da tela */}
         <header className="space-y-4">
           <div className="ciro-reveal ciro-reveal-1 flex flex-wrap items-end justify-between gap-3">
@@ -498,17 +663,32 @@ export function NowDashboardView() {
                 Como está o seu dia agora?
               </h1>
             </div>
-            <button
-              type="button"
-              onClick={() => setActiveTab("summary")}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
-            >
-              <CalendarRange
-                aria-hidden={true}
-                className="h-4 w-4 text-[var(--accent)]"
-              />
-              <span>Resumo Semanal</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={openCustomizeModal}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+              >
+                <SlidersHorizontal
+                  aria-hidden={true}
+                  className="h-3.5 w-3.5 text-[var(--accent)]"
+                />
+                <span>Personalizar Agora</span>
+              </button>
+              {hasAnyUserData && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("summary")}
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+                >
+                  <CalendarRange
+                    aria-hidden={true}
+                    className="h-4 w-4 text-[var(--accent)]"
+                  />
+                  <span>Resumo Semanal</span>
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Ponto focal: caixa única com morphing cinematográfico (560ms) + Estação Rápida à direita */}
@@ -582,7 +762,7 @@ export function NowDashboardView() {
                     </button>
                   </div>
 
-                  {!chatExpanded && (
+                  {!chatExpanded && !hasUserMessage && (
                     <p className="px-1.5 pb-0.5 text-[11px] leading-snug text-[var(--ink-muted)]">
                       Ex.: &ldquo;gastei 35 no almoço&rdquo; ou &ldquo;me lembre
                       da reunião às 16h&rdquo;
@@ -765,138 +945,229 @@ export function NowDashboardView() {
             </aside>
           </div>
 
-          {/* Briefing do Dia com cache diário + atualização sob demanda */}
-          <div
-            aria-label="Briefing do dia do Ciro"
-            className="ciro-reveal ciro-reveal-3 flex flex-col gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between sm:gap-4"
-          >
-            <div className="flex min-w-0 items-start gap-2.5">
-              <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
-                <Sparkles aria-hidden={true} className="h-3.5 w-3.5" />
-              </span>
-              <div className="min-w-0">
-                <span className="block text-[11px] font-semibold uppercase tracking-wide text-[var(--accent)]">
-                  Briefing do dia
-                </span>
-                {briefingLoading && !activeBriefing ? (
-                  <p className="mt-0.5 text-[13px] text-[var(--ink-muted)]">
-                    O Ciro está olhando sua agenda, contas e hábitos de hoje...
-                  </p>
-                ) : (
-                  <p className="mt-0.5 text-[13px] leading-relaxed text-[var(--ink-primary)]">
-                    {activeBriefing ??
-                      "Clique em atualizar para o Ciro resumir o que merece sua atenção hoje."}
-                  </p>
-                )}
-              </div>
-            </div>
-            <button
-              type="button"
-              disabled={briefingLoading}
-              onClick={() => void fetchDailyBriefing(true)}
-              aria-label="Atualizar briefing do dia"
-              className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 self-end rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-[11px] font-semibold text-[var(--ink-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] disabled:opacity-55 sm:self-start"
+          {/* Cartão curto de Primeiros Passos (some sozinho após concluir ou dispensar) */}
+          {showFirstStepsCard && (
+            <section
+              aria-label="Primeiros passos no Ciro"
+              className="ciro-reveal ciro-reveal-3 w-full min-w-0 overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-4 sm:p-5"
             >
-              <RefreshCw
-                aria-hidden={true}
-                className={`h-3.5 w-3.5 ${briefingLoading ? "animate-spin" : ""}`}
-              />
-              <span>{briefingLoading ? "Atualizando" : "Atualizar"}</span>
-            </button>
-          </div>
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <span className="block text-[11px] font-semibold uppercase tracking-wide text-[var(--accent)]">
+                    Primeiros passos ({completedFirstSteps}/{firstSteps.length})
+                  </span>
+                  <h2 className="mt-0.5 font-editorial text-lg font-medium text-[var(--ink-primary)]">
+                    Comece aos poucos, no seu ritmo
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={dismissFirstSteps}
+                  aria-label="Ocultar primeiros passos"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ink-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+                >
+                  <X aria-hidden={true} className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="mt-3 space-y-2">
+                {firstSteps.map((step) => (
+                  <div
+                    key={step.id}
+                    className={`flex min-h-[46px] flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+                      step.done
+                        ? "border-[var(--sage-border)] bg-[var(--sage-bg)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]"
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      <span
+                        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border ${
+                          step.done
+                            ? "border-[var(--sage-ink)] bg-[var(--sage-ink)] text-[var(--bg-surface)]"
+                            : "border-[var(--border-strong)] bg-[var(--bg-surface)] text-transparent"
+                        }`}
+                      >
+                        <Check aria-hidden={true} className="h-3 w-3" />
+                      </span>
+                      <span
+                        className={`break-words ${
+                          step.done
+                            ? "text-[var(--sage-ink)] line-through"
+                            : "font-medium text-[var(--ink-primary)]"
+                        }`}
+                      >
+                        {step.label}
+                      </span>
+                    </span>
+                    {!step.done && (
+                      <button
+                        type="button"
+                        onClick={() => handleFirstStepClick(step.target)}
+                        className="inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-lg bg-[var(--accent-soft)] px-2.5 text-[11px] font-semibold text-[var(--accent)] transition hover:bg-[var(--accent)] hover:text-[var(--accent-ink)]"
+                      >
+                        <span>{step.cta}</span>
+                        <ArrowRight aria-hidden={true} className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* Briefing do Dia (exibido somente quando a conta já tem registros) */}
+          {hasAnyUserData && (
+            <div
+              aria-label="Briefing do dia do Ciro"
+              className="ciro-reveal ciro-reveal-3 flex flex-col gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between sm:gap-4"
+            >
+              <div className="flex min-w-0 items-start gap-2.5">
+                <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                  <Sparkles aria-hidden={true} className="h-3.5 w-3.5" />
+                </span>
+                <div className="min-w-0">
+                  <span className="block text-[11px] font-semibold uppercase tracking-wide text-[var(--accent)]">
+                    Briefing do dia
+                  </span>
+                  {briefingLoading && !activeBriefing ? (
+                    <p className="mt-0.5 text-[13px] text-[var(--ink-muted)]">
+                      O Ciro está olhando sua agenda, contas e hábitos de hoje...
+                    </p>
+                  ) : (
+                    <p className="mt-0.5 text-[13px] leading-relaxed text-[var(--ink-primary)]">
+                      {activeBriefing ??
+                        "Clique em atualizar para o Ciro resumir o que merece sua atenção hoje."}
+                    </p>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={briefingLoading}
+                onClick={() => void fetchDailyBriefing(true)}
+                aria-label="Atualizar briefing do dia"
+                className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 self-end rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-[11px] font-semibold text-[var(--ink-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] disabled:opacity-55 sm:self-start"
+              >
+                <RefreshCw
+                  aria-hidden={true}
+                  className={`h-3.5 w-3.5 ${briefingLoading ? "animate-spin" : ""}`}
+                />
+                <span>{briefingLoading ? "Atualizando" : "Atualizar"}</span>
+              </button>
+            </div>
+          )}
         </header>
 
-        {/* Faixa unificada de pulso do dia (sem 4 cards repetidos) */}
-        <section
-          aria-label="Resumo rápido de hoje"
-          className="ciro-reveal ciro-reveal-4 grid grid-cols-2 divide-y divide-[var(--border-subtle)] overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] sm:grid-cols-4 sm:divide-x sm:divide-y-0"
-        >
-          <button
-            type="button"
-            onClick={() => setActiveTab("finances")}
-            className="flex flex-col justify-between p-4 text-left transition hover:bg-[var(--bg-surface-hover)]"
+        {/* Faixa unificada de pulso do dia (apenas indicadores dos focos ativos quando há registros) */}
+        {hasAnyUserData && visibleKpis.length > 0 && (
+          <section
+            aria-label="Resumo rápido de hoje"
+            className={`ciro-reveal ciro-reveal-4 grid gap-px overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--border-subtle)] ${
+              visibleKpis.length === 1
+                ? "grid-cols-1"
+                : visibleKpis.length === 2
+                  ? "grid-cols-2"
+                  : visibleKpis.length === 3
+                    ? "grid-cols-1 sm:grid-cols-3"
+                    : "grid-cols-2 sm:grid-cols-4"
+            }`}
           >
-            <span className="text-[13px] font-medium text-[var(--ink-secondary)]">
-              Saldo do mês
-            </span>
-            <span
-              className={`mt-2 font-editorial text-2xl font-semibold tabular-nums ${
-                financeStats.monthBalance >= 0
-                  ? "text-[var(--sage-ink)]"
-                  : "text-[var(--clay-ink)]"
-              }`}
-            >
-              {formatBRL(financeStats.monthBalance)}
-            </span>
-            <span className="mt-1 text-xs tabular-nums text-[var(--ink-secondary)]">
-              Hoje: {formatBRL(financeStats.todayExpense)}
-            </span>
-          </button>
+            {visibleKpis.includes("finances") && (
+              <button
+                type="button"
+                onClick={() => setActiveTab("finances")}
+                className="flex flex-col justify-between bg-[var(--bg-surface)] p-4 text-left transition hover:bg-[var(--bg-surface-hover)]"
+              >
+                <span className="text-[13px] font-medium text-[var(--ink-secondary)]">
+                  Saldo do mês
+                </span>
+                <span
+                  className={`mt-2 font-editorial text-2xl font-semibold tabular-nums ${
+                    financeStats.monthBalance >= 0
+                      ? "text-[var(--sage-ink)]"
+                      : "text-[var(--clay-ink)]"
+                  }`}
+                >
+                  {formatBRL(financeStats.monthBalance)}
+                </span>
+                <span className="mt-1 text-xs tabular-nums text-[var(--ink-secondary)]">
+                  Hoje: {formatBRL(financeStats.todayExpense)}
+                </span>
+              </button>
+            )}
 
-          <button
-            type="button"
-            onClick={() => setActiveTab("habits")}
-            className="flex flex-col justify-between border-l border-[var(--border-subtle)] p-4 text-left transition hover:bg-[var(--bg-surface-hover)] sm:border-l-0"
-          >
-            <span className="text-[13px] font-medium text-[var(--ink-secondary)]">
-              Hábitos hoje
-            </span>
-            <span className="mt-2 font-editorial text-2xl font-semibold tabular-nums text-[var(--ink-primary)]">
-              {habitStats.doneToday}
-              <span className="font-sans text-sm font-medium text-[var(--ink-secondary)]">
-                {" "}
-                / {habitStats.total}
-              </span>
-            </span>
-            <span className="mt-1 text-xs text-[var(--ink-secondary)]">
-              Sequência: {habitStats.bestStreak}{" "}
-              {habitStats.bestStreak === 1 ? "dia" : "dias"}
-            </span>
-          </button>
+            {visibleKpis.includes("habits") && (
+              <button
+                type="button"
+                onClick={() => setActiveTab("habits")}
+                className="flex flex-col justify-between bg-[var(--bg-surface)] p-4 text-left transition hover:bg-[var(--bg-surface-hover)]"
+              >
+                <span className="text-[13px] font-medium text-[var(--ink-secondary)]">
+                  Hábitos hoje
+                </span>
+                <span className="mt-2 font-editorial text-2xl font-semibold tabular-nums text-[var(--ink-primary)]">
+                  {habitStats.doneToday}
+                  <span className="font-sans text-sm font-medium text-[var(--ink-secondary)]">
+                    {" "}
+                    / {habitStats.total}
+                  </span>
+                </span>
+                <span className="mt-1 text-xs text-[var(--ink-secondary)]">
+                  Sequência: {habitStats.bestStreak}{" "}
+                  {habitStats.bestStreak === 1 ? "dia" : "dias"}
+                </span>
+              </button>
+            )}
 
-          <button
-            type="button"
-            onClick={() => setActiveTab("tasks")}
-            className="flex flex-col justify-between p-4 text-left transition hover:bg-[var(--bg-surface-hover)]"
-          >
-            <span className="text-[13px] font-medium text-[var(--ink-secondary)]">
-              Tarefas abertas
-            </span>
-            <span className="mt-2 font-editorial text-2xl font-semibold tabular-nums text-[var(--ink-primary)]">
-              {taskStats.pendingCount}
-            </span>
-            <span className="mt-1 text-xs text-[var(--ink-secondary)]">
-              {taskStats.highCount > 0
-                ? `${taskStats.highCount} prioridade alta`
-                : "Nenhuma urgente"}
-            </span>
-          </button>
+            {visibleKpis.includes("tasks") && (
+              <button
+                type="button"
+                onClick={() => setActiveTab("tasks")}
+                className="flex flex-col justify-between bg-[var(--bg-surface)] p-4 text-left transition hover:bg-[var(--bg-surface-hover)]"
+              >
+                <span className="text-[13px] font-medium text-[var(--ink-secondary)]">
+                  Tarefas abertas
+                </span>
+                <span className="mt-2 font-editorial text-2xl font-semibold tabular-nums text-[var(--ink-primary)]">
+                  {taskStats.pendingCount}
+                </span>
+                <span className="mt-1 text-xs text-[var(--ink-secondary)]">
+                  {taskStats.highCount > 0
+                    ? `${taskStats.highCount} prioridade alta`
+                    : "Nenhuma urgente"}
+                </span>
+              </button>
+            )}
 
-          <button
-            type="button"
-            onClick={() => setActiveTab("diet")}
-            className="flex flex-col justify-between border-l border-[var(--border-subtle)] p-4 text-left transition hover:bg-[var(--bg-surface-hover)] sm:border-l-0"
-          >
-            <span className="text-[13px] font-medium text-[var(--ink-secondary)]">
-              Alimentação hoje
-            </span>
-            <span className="mt-2 font-editorial text-2xl font-semibold tabular-nums text-[var(--ink-primary)]">
-              {dietStats.calories}
-              <span className="font-sans text-xs font-medium text-[var(--ink-secondary)]">
-                {" "}
-                / {dietStats.goal} kcal
-              </span>
-            </span>
-            <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
-              <div
-                className="h-full rounded-full bg-[var(--accent)] transition-all"
-                style={{ width: `${dietStats.pct}%` }}
-              />
-            </div>
-          </button>
-        </section>
+            {visibleKpis.includes("diet") && (
+              <button
+                type="button"
+                onClick={() => setActiveTab("diet")}
+                className="flex flex-col justify-between bg-[var(--bg-surface)] p-4 text-left transition hover:bg-[var(--bg-surface-hover)]"
+              >
+                <span className="text-[13px] font-medium text-[var(--ink-secondary)]">
+                  Alimentação hoje
+                </span>
+                <span className="mt-2 font-editorial text-2xl font-semibold tabular-nums text-[var(--ink-primary)]">
+                  {dietStats.calories}
+                  <span className="font-sans text-xs font-medium text-[var(--ink-secondary)]">
+                    {" "}
+                    / {dietStats.goal} kcal
+                  </span>
+                </span>
+                <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                  <div
+                    className="h-full rounded-full bg-[var(--accent)] transition-all"
+                    style={{ width: `${dietStats.pct}%` }}
+                  />
+                </div>
+              </button>
+            )}
+          </section>
+        )}
 
-        {/* Card editorial Ritmo & Recompensas */}
+        {/* Card editorial Ritmo & Recompensas (contextual: só quando fixado ou nos focos) */}
+        {showRewards && (
         <section
           aria-label="Ritmo e Recompensas"
           className="ciro-reveal ciro-reveal-4 w-full min-w-0 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5"
@@ -1009,12 +1280,22 @@ export function NowDashboardView() {
             </div>
           )}
         </section>
+        )}
 
-        {/* Grade assimétrica focada nas decisões de hoje */}
-        <div className="ciro-reveal ciro-reveal-5 grid gap-6 lg:grid-cols-[1.15fr_0.85fr]">
+        {/* Grade progressiva: mostra apenas módulos dos focos ativos ou que já têm dados */}
+        {(hasLeftColumn || hasRightColumn) && (
+        <div
+          className={`ciro-reveal ciro-reveal-5 grid gap-6 ${
+            hasLeftColumn && hasRightColumn
+              ? "lg:grid-cols-[1.15fr_0.85fr]"
+              : "grid-cols-1"
+          }`}
+        >
           {/* Coluna Esquerda: Ações imediatas de hoje */}
+          {hasLeftColumn && (
           <div className="space-y-6">
             {/* Hábitos de Hoje */}
+            {showHabits && (
             <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
               <div className="mb-3.5 flex items-center justify-between gap-2">
                 <h2 className="font-editorial text-lg font-medium text-[var(--ink-primary)]">
@@ -1082,8 +1363,10 @@ export function NowDashboardView() {
                 </div>
               )}
             </section>
+            )}
 
             {/* Tarefas em Foco */}
+            {showTasks && (
             <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
               <div className="mb-3.5 flex items-center justify-between gap-2">
                 <h2 className="font-editorial text-lg font-medium text-[var(--ink-primary)]">
@@ -1156,8 +1439,10 @@ export function NowDashboardView() {
                 </div>
               )}
             </section>
+            )}
 
             {/* Próximos Lembretes */}
+            {showReminders && (
             <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
               <div className="mb-3.5 flex items-center justify-between gap-2">
                 <h2 className="font-editorial text-lg font-medium text-[var(--ink-primary)]">
@@ -1242,11 +1527,15 @@ export function NowDashboardView() {
                 </div>
               )}
             </section>
+            )}
           </div>
+          )}
 
           {/* Coluna Direita: Finanças, Resoluções e Notas */}
+          {hasRightColumn && (
           <div className="space-y-6">
             {/* Financeiro do mês com pré-visualização por subcategoria */}
+            {showFinances && (
             <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
               <div className="mb-4 flex items-center justify-between gap-2">
                 <h2 className="font-editorial text-lg font-medium text-[var(--ink-primary)]">
@@ -1632,8 +1921,10 @@ export function NowDashboardView() {
                 </div>
               )}
             </section>
+            )}
 
             {/* Mapa de Resoluções */}
+            {showResolutions && (
             <section className="rounded-2xl border border-[var(--mist-border)] bg-[var(--mist-bg)] p-5">
               <div className="flex items-start justify-between gap-3">
                 <div>
@@ -1681,9 +1972,16 @@ export function NowDashboardView() {
                 </p>
               )}
             </section>
+            )}
 
             {/* Macros e Diário */}
-            <div className="grid gap-3 sm:grid-cols-2">
+            {(showDiet || showJournal) && (
+            <div
+              className={`grid gap-3 ${
+                showDiet && showJournal ? "sm:grid-cols-2" : "grid-cols-1"
+              }`}
+            >
+              {showDiet && (
               <button
                 type="button"
                 onClick={() => setActiveTab("diet")}
@@ -1708,7 +2006,9 @@ export function NowDashboardView() {
                     : "refeições registradas"}
                 </div>
               </button>
+              )}
 
+              {showJournal && (
               <button
                 type="button"
                 onClick={() => setActiveTab("journal")}
@@ -1736,10 +2036,69 @@ export function NowDashboardView() {
                   </div>
                 )}
               </button>
+              )}
             </div>
+            )}
           </div>
+          )}
         </div>
+        )}
       </div>
+
+      {/* Modal para personalizar os focos exibidos na aba Agora e na navegação */}
+      <EditorModal
+        open={customizeOpen}
+        onClose={() => setCustomizeOpen(false)}
+        onSubmit={handleSaveCustomize}
+        submitLabel="Salvar focos"
+        saving={savingFocus}
+        title="Personalizar aba Agora"
+        subtitle="Escolha quais áreas aparecem em destaque na sua aba Agora e na barra superior."
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {FOCUS_MODULES_META.map((item) => {
+              const checked = draftFocusModules.includes(item.id);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => toggleDraftFocus(item.id)}
+                  aria-pressed={checked}
+                  className={`flex min-h-[54px] w-full min-w-0 items-start justify-between gap-2.5 rounded-xl border p-3 text-left transition ${
+                    checked
+                      ? "border-[var(--accent)] bg-[var(--accent-soft)]/70"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]"
+                  }`}
+                >
+                  <span className="min-w-0">
+                    <span className="block truncate text-xs font-semibold text-[var(--ink-primary)]">
+                      {item.label}
+                    </span>
+                    <span className="mt-0.5 block text-[11px] leading-snug text-[var(--ink-secondary)]">
+                      {item.shortDesc}
+                    </span>
+                  </span>
+                  <span
+                    className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                      checked
+                        ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink)]"
+                        : "border-[var(--border-strong)] bg-[var(--bg-surface)] text-transparent"
+                    }`}
+                  >
+                    <Check aria-hidden={true} className="h-2.5 w-2.5" />
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <p className="text-[11px] text-[var(--ink-muted)]">
+            Módulos que já têm registros continuam acessíveis normalmente, e você
+            pode abrir qualquer aba pelo menu &ldquo;Mais&rdquo; ou pela busca
+            rápida.
+          </p>
+        </div>
+      </EditorModal>
     </div>
   );
 }

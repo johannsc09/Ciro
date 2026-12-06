@@ -5,6 +5,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -20,6 +21,7 @@ import type {
   CreditCard,
   EquippedCosmetics,
   FinanceScope,
+  FocusModule,
   HabitWithStats,
   JournalEntry,
   MealEntry,
@@ -35,6 +37,7 @@ import type {
   TaskStatus,
   ToolActionCard,
   Transaction,
+  UserProfile,
   UserReward,
 } from "@/types/domain";
 import {
@@ -85,6 +88,8 @@ interface SendChatOptions {
 
 export interface FailedChatMessage {
   id: string;
+  clientRequestId: string;
+  originalSentAt: string;
   message: ChatMessage;
   payload: SendChatOptions;
   error: string;
@@ -121,6 +126,18 @@ interface TonyContextValue {
   deleteWithUndo: (target: DeletableEntity) => Promise<void>;
   refresh: () => Promise<void>;
   refreshRewards: () => Promise<void>;
+  patchData: (updater: (prev: OverviewPayload) => OverviewPayload) => void;
+  updateProfileOptimistic: (
+    patch: Partial<UserProfile>
+  ) => Promise<{ ok: boolean; profile?: UserProfile; error?: string }>;
+  hasAnyUserData: boolean;
+  effectiveFocusModules: FocusModule[];
+  needsOnboarding: boolean;
+  saveOnboardingAndFocus: (opts: {
+    displayName?: string;
+    focusModules: FocusModule[];
+  }) => Promise<void>;
+  updateFocusModules: (modules: FocusModule[]) => Promise<void>;
   equipCosmeticOptimistic: (patch: EquippedCosmetics) => Promise<void>;
   purchaseCosmeticOptimistic: (
     cosmeticId: CosmeticId
@@ -169,6 +186,61 @@ const TonyContext = createContext<TonyContextValue | null>(null);
 const NOTIFIED_STORAGE_KEY = "ciro_notified_reminders_v1";
 const NOTIFIED_REWARDS_KEY = "ciro_notified_rewards_v1";
 const FAILED_CHAT_STORAGE_KEY = "ciro_failed_chat_v1";
+const ONBOARDING_PREFS_STORAGE_KEY = "ciro_onboarding_prefs_v1";
+
+export const DEFAULT_FOCUS_MODULES: FocusModule[] = [
+  "finances",
+  "tasks",
+  "habits",
+  "resolutions",
+];
+
+interface StoredOnboardingPrefs {
+  userId: string;
+  onboardingCompleted?: boolean;
+  focusModules?: FocusModule[] | null;
+}
+
+function loadStoredOnboardingPrefs(userId?: string): StoredOnboardingPrefs | null {
+  if (typeof window === "undefined" || !userId) return null;
+  try {
+    const raw = window.localStorage.getItem(ONBOARDING_PREFS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredOnboardingPrefs;
+    if (parsed && parsed.userId === userId) return parsed;
+  } catch {
+    // localStorage indisponível
+  }
+  return null;
+}
+
+function saveStoredOnboardingPrefs(prefs: StoredOnboardingPrefs) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      ONBOARDING_PREFS_STORAGE_KEY,
+      JSON.stringify(prefs)
+    );
+  } catch {
+    // localStorage indisponível
+  }
+}
+
+function normalizeChatCompare(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\s+/g, " ");
+}
+
+function makeClientRequestId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
 
 function loadStoredFailedChatMessages(): FailedChatMessage[] {
   if (typeof window === "undefined") return [];
@@ -177,10 +249,22 @@ function loadStoredFailedChatMessages(): FailedChatMessage[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is FailedChatMessage =>
-        Boolean(item?.id && item?.message?.content && item?.payload)
-    );
+    return parsed
+      .filter((item) => Boolean(item?.id && item?.message?.content && item?.payload))
+      .map((item) => ({
+        id: String(item.id),
+        clientRequestId:
+          typeof item.clientRequestId === "string" && item.clientRequestId
+            ? item.clientRequestId
+            : String(item.id),
+        originalSentAt:
+          typeof item.originalSentAt === "string" && item.originalSentAt
+            ? item.originalSentAt
+            : String(item.message?.createdAt ?? new Date().toISOString()),
+        message: item.message as ChatMessage,
+        payload: item.payload as SendChatOptions,
+        error: String(item.error ?? "Não foi possível enviar a mensagem."),
+      }));
   } catch {
     return [];
   }
@@ -246,6 +330,7 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
   }, [data]);
   const [loading, setLoading] = useState(true);
   const [sendingChat, setSendingChat] = useState(false);
+  const sendingChatRef = useRef(false);
   const [pendingChat, setPendingChat] = useState<PendingChatContext | null>(null);
   const [failedChatMessages, setFailedChatMessages] = useState<
     FailedChatMessage[]
@@ -569,6 +654,31 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
       if (!res.ok) return;
       const json = (await res.json()) as OverviewPayload;
       setData(json);
+      // Remove da lista de falhas qualquer mensagem que já tenha sido persistida no servidor
+      if (json.messages.length > 0) {
+        setFailedChatMessages((prev) => {
+          if (prev.length === 0) return prev;
+          const remaining = prev.filter((failed) => {
+            const failedKey = normalizeChatCompare(failed.message.content);
+            const sentMs = Date.parse(
+              failed.originalSentAt || failed.message.createdAt
+            );
+            const alreadySaved = json.messages.some((m) => {
+              if (m.role !== "user") return false;
+              if (m.mediaType !== failed.message.mediaType) return false;
+              if (normalizeChatCompare(m.content) !== failedKey) return false;
+              const msgMs = Date.parse(m.createdAt);
+              if (Number.isNaN(sentMs) || Number.isNaN(msgMs)) return true;
+              return msgMs >= sentMs - 15_000;
+            });
+            if (alreadySaved && failed.message.mediaUrl?.startsWith("blob:")) {
+              URL.revokeObjectURL(failed.message.mediaUrl);
+            }
+            return !alreadySaved;
+          });
+          return remaining.length === prev.length ? prev : remaining;
+        });
+      }
     } finally {
       if (!redirecting) {
         setLoading(false);
@@ -672,6 +782,8 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
         .slice(-20)
         .map((item) => ({
           id: item.id,
+          clientRequestId: item.clientRequestId,
+          originalSentAt: item.originalSentAt,
           message: item.message,
           payload: {
             text: item.payload.text,
@@ -692,36 +804,79 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
     }
   }, [failedChatMessages]);
 
-  const executeChatRequest = useCallback(async (opts: SendChatOptions) => {
-    const form = new FormData();
-    if (opts.text) form.append("text", opts.text);
-    if (opts.mealTypeHint) form.append("mealTypeHint", opts.mealTypeHint);
-    if (opts.imageFile) form.append("image", opts.imageFile);
-    if (opts.audioBlob) {
-      const ext = opts.audioBlob.type.includes("mp4") ? "mp4" : "webm";
-      form.append("audio", opts.audioBlob, `audio.${ext}`);
-    }
-    const res = await fetch("/api/chat", {
-      method: "POST",
-      body: form,
-    });
-    if (res.status === 401) {
-      window.location.replace("/auth");
-      throw new Error("Sessão expirada. Faça login novamente.");
-    }
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || "Erro ao enviar mensagem");
-    }
-    return (await res.json()) as {
-      userMessage?: ChatMessage;
-      assistantMessage?: ChatMessage;
-    };
-  }, []);
+  const executeChatRequest = useCallback(
+    async (
+      opts: SendChatOptions,
+      meta: {
+        clientRequestId: string;
+        originalSentAt: string;
+        isRetry?: boolean;
+      }
+    ) => {
+      const form = new FormData();
+      if (opts.text) form.append("text", opts.text);
+      if (opts.mealTypeHint) form.append("mealTypeHint", opts.mealTypeHint);
+      form.append("clientRequestId", meta.clientRequestId);
+      form.append("originalSentAt", meta.originalSentAt);
+      if (meta.isRetry) form.append("isRetry", "true");
+      if (opts.imageFile) form.append("image", opts.imageFile);
+      if (opts.audioBlob) {
+        const ext = opts.audioBlob.type.includes("mp4") ? "mp4" : "webm";
+        form.append("audio", opts.audioBlob, `audio.${ext}`);
+      }
+      const res = await fetch("/api/chat", {
+        method: "POST",
+        body: form,
+      });
+      if (res.status === 401) {
+        window.location.replace("/auth");
+        throw new Error("Sessão expirada. Faça login novamente.");
+      }
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || "Erro ao enviar mensagem");
+      }
+      return (await res.json()) as {
+        userMessage?: ChatMessage;
+        assistantMessage?: ChatMessage;
+        deduplicated?: boolean;
+      };
+    },
+    []
+  );
+
+  const mergeChatTurnIntoState = useCallback(
+    (
+      turn: { userMessage?: ChatMessage; assistantMessage?: ChatMessage },
+      removeOptimisticId?: string
+    ) => {
+      setData((prev) => {
+        if (!prev) return prev;
+        let nextMessages = removeOptimisticId
+          ? prev.messages.filter((m) => m.id !== removeOptimisticId)
+          : [...prev.messages];
+        const existingIds = new Set(nextMessages.map((m) => m.id));
+        if (turn.userMessage && !existingIds.has(turn.userMessage.id)) {
+          nextMessages = [...nextMessages, turn.userMessage];
+          existingIds.add(turn.userMessage.id);
+        }
+        if (turn.assistantMessage && !existingIds.has(turn.assistantMessage.id)) {
+          nextMessages = [...nextMessages, turn.assistantMessage];
+        }
+        return { ...prev, messages: nextMessages };
+      });
+    },
+    []
+  );
 
   const sendChat = useCallback(
     async (opts: SendChatOptions) => {
+      if (sendingChatRef.current) return;
+      sendingChatRef.current = true;
+
       const stamp = Date.now();
+      const clientRequestId = makeClientRequestId();
+      const originalSentAt = new Date(stamp).toISOString();
       const optimisticId = `__optimistic__${stamp}`;
       const failedId = `__failed__${stamp}_${Math.random().toString(36).slice(2, 6)}`;
       const localImagePreview = opts.imageFile
@@ -742,7 +897,7 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
         mediaType: opts.imageFile ? "image" : opts.audioBlob ? "audio" : "none",
         mediaUrl: localImagePreview,
         toolActions: [],
-        createdAt: new Date().toISOString(),
+        createdAt: originalSentAt,
       };
 
       setPendingChat({
@@ -761,8 +916,12 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
 
       let failed = false;
       try {
-        await executeChatRequest(opts);
-        await refresh();
+        const turn = await executeChatRequest(opts, {
+          clientRequestId,
+          originalSentAt,
+          isRetry: false,
+        });
+        mergeChatTurnIntoState(turn, optimisticId);
       } catch (err) {
         failed = true;
         const friendlyError = formatChatSendError(err);
@@ -779,6 +938,8 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
           ...prev,
           {
             id: failedId,
+            clientRequestId,
+            originalSentAt,
             message: {
               ...optimisticMessage,
               id: failedId,
@@ -792,19 +953,24 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
         if (!failed && localImagePreview) {
           URL.revokeObjectURL(localImagePreview);
         }
+        sendingChatRef.current = false;
         setSendingChat(false);
         setPendingChat(null);
       }
+
+      // Atualiza demais módulos em segundo plano sem jamais marcar como falha um envio já concluído
+      void refresh().catch(() => {});
     },
-    [data?.profile.userId, executeChatRequest, refresh]
+    [data?.profile.userId, executeChatRequest, mergeChatTurnIntoState, refresh]
   );
 
   const retryFailedChat = useCallback(
     async (failedId: string) => {
-      if (sendingChat) return;
+      if (sendingChatRef.current) return;
       const target = failedChatRef.current.find((item) => item.id === failedId);
       if (!target) return;
 
+      sendingChatRef.current = true;
       const trimmedText = (target.payload.text ?? "").trim();
       setPendingChat({
         text: trimmedText,
@@ -818,15 +984,21 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
         )
       );
 
+      let succeeded = false;
       try {
-        await executeChatRequest(target.payload);
+        const turn = await executeChatRequest(target.payload, {
+          clientRequestId: target.clientRequestId || target.id,
+          originalSentAt: target.originalSentAt || target.message.createdAt,
+          isRetry: true,
+        });
+        succeeded = true;
         if (target.message.mediaUrl?.startsWith("blob:")) {
           URL.revokeObjectURL(target.message.mediaUrl);
         }
         setFailedChatMessages((prev) =>
           prev.filter((item) => item.id !== failedId)
         );
-        await refresh();
+        mergeChatTurnIntoState(turn);
       } catch (err) {
         const friendlyError = formatChatSendError(err);
         setFailedChatMessages((prev) =>
@@ -837,11 +1009,16 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
           )
         );
       } finally {
+        sendingChatRef.current = false;
         setSendingChat(false);
         setPendingChat(null);
       }
+
+      if (succeeded) {
+        void refresh().catch(() => {});
+      }
     },
-    [executeChatRequest, refresh, sendingChat]
+    [executeChatRequest, mergeChatTurnIntoState, refresh]
   );
 
   const dismissFailedChat = useCallback((failedId: string) => {
@@ -1862,6 +2039,189 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
     [refresh]
   );
 
+  const patchData = useCallback(
+    (updater: (prev: OverviewPayload) => OverviewPayload) => {
+      setData((prev) => (prev ? updater(prev) : prev));
+    },
+    []
+  );
+
+  const updateProfileOptimistic = useCallback(
+    async (
+      patch: Partial<UserProfile>
+    ): Promise<{ ok: boolean; profile?: UserProfile; error?: string }> => {
+      const prevSnapshot = dataRef.current;
+      const userId = prevSnapshot?.profile.userId;
+
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              profile: {
+                ...prev.profile,
+                ...patch,
+              },
+            }
+          : prev
+      );
+
+      if (
+        userId &&
+        (patch.onboardingCompleted !== undefined ||
+          patch.focusModules !== undefined)
+      ) {
+        const currentStored = loadStoredOnboardingPrefs(userId);
+        saveStoredOnboardingPrefs({
+          userId,
+          onboardingCompleted:
+            patch.onboardingCompleted ??
+            currentStored?.onboardingCompleted ??
+            prevSnapshot?.profile.onboardingCompleted ??
+            false,
+          focusModules:
+            patch.focusModules !== undefined
+              ? patch.focusModules
+              : (currentStored?.focusModules ??
+                prevSnapshot?.profile.focusModules ??
+                null),
+        });
+      }
+
+      try {
+        const res = await fetch("/api/profile", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(patch),
+        });
+        if (!res.ok) {
+          const j = await res.json().catch(() => ({}));
+          if (prevSnapshot) setData(prevSnapshot);
+          return {
+            ok: false,
+            error: j.error || "Não foi possível salvar suas preferências.",
+          };
+        }
+        const saved = (await res.json()) as UserProfile;
+        setData((prev) =>
+          prev
+            ? {
+                ...prev,
+                profile: {
+                  ...prev.profile,
+                  ...saved,
+                },
+              }
+            : prev
+        );
+        return { ok: true, profile: saved };
+      } catch {
+        if (prevSnapshot) setData(prevSnapshot);
+        return { ok: false, error: "Erro de conexão ao salvar perfil." };
+      }
+    },
+    []
+  );
+
+  const hasAnyUserData = useMemo(() => {
+    if (!data) return false;
+    return (
+      data.transactions.length > 0 ||
+      data.subscriptions.length > 0 ||
+      data.savingsGoals.length > 0 ||
+      data.creditCards.length > 0 ||
+      data.tasks.length > 0 ||
+      data.reminders.length > 0 ||
+      data.habits.length > 0 ||
+      data.meals.length > 0 ||
+      data.journalEntries.length > 0 ||
+      data.resolutionNodes.length > 0 ||
+      data.resolutionBoards.length > 0 ||
+      data.messages.some((m) => m.role === "user") ||
+      data.profile.monthlyIncomePersonal > 0 ||
+      data.profile.monthlyIncomeBusiness > 0
+    );
+  }, [data]);
+
+  const effectiveFocusModules = useMemo<FocusModule[]>(() => {
+    if (!data) return DEFAULT_FOCUS_MODULES;
+    const stored = loadStoredOnboardingPrefs(data.profile.userId);
+    const explicit = data.profile.focusModules ?? stored?.focusModules ?? null;
+    if (explicit && explicit.length > 0) {
+      return explicit;
+    }
+    if (hasAnyUserData) {
+      const inferred: FocusModule[] = [];
+      if (
+        data.transactions.length > 0 ||
+        data.subscriptions.length > 0 ||
+        data.savingsGoals.length > 0 ||
+        data.creditCards.length > 0 ||
+        data.profile.monthlyIncomePersonal > 0 ||
+        data.profile.monthlyIncomeBusiness > 0
+      ) {
+        inferred.push("finances");
+      }
+      if (data.tasks.length > 0) inferred.push("tasks");
+      if (data.reminders.length > 0) inferred.push("reminders");
+      if (data.habits.length > 0) inferred.push("habits");
+      if (
+        data.resolutionNodes.length > 0 ||
+        data.resolutionBoards.length > 0
+      ) {
+        inferred.push("resolutions");
+      }
+      if (data.meals.length > 0) inferred.push("diet");
+      if (data.journalEntries.length > 0) inferred.push("journal");
+      if (
+        (data.rewards?.items.some((r) => !r.archived && r.pinned) ?? false) ||
+        (data.rewards?.items.some((r) => !r.archived) ?? false)
+      ) {
+        inferred.push("rewards");
+      }
+      return inferred.length > 0 ? inferred : DEFAULT_FOCUS_MODULES;
+    }
+    return DEFAULT_FOCUS_MODULES;
+  }, [data, hasAnyUserData]);
+
+  const needsOnboarding = useMemo(() => {
+    if (!data || loading) return false;
+    if (hasAnyUserData) return false;
+    const stored = loadStoredOnboardingPrefs(data.profile.userId);
+    const completed = Boolean(
+      data.profile.onboardingCompleted || stored?.onboardingCompleted
+    );
+    return !completed;
+  }, [data, loading, hasAnyUserData]);
+
+  const saveOnboardingAndFocus = useCallback(
+    async (opts: { displayName?: string; focusModules: FocusModule[] }) => {
+      const cleanModules: FocusModule[] =
+        opts.focusModules.length > 0
+          ? opts.focusModules
+          : DEFAULT_FOCUS_MODULES;
+      await updateProfileOptimistic({
+        ...(opts.displayName?.trim()
+          ? { displayName: opts.displayName.trim() }
+          : {}),
+        onboardingCompleted: true,
+        focusModules: cleanModules,
+      });
+    },
+    [updateProfileOptimistic]
+  );
+
+  const updateFocusModules = useCallback(
+    async (modules: FocusModule[]) => {
+      const cleanModules: FocusModule[] =
+        modules.length > 0 ? modules : DEFAULT_FOCUS_MODULES;
+      await updateProfileOptimistic({
+        onboardingCompleted: true,
+        focusModules: cleanModules,
+      });
+    },
+    [updateProfileOptimistic]
+  );
+
   return (
     <TonyContext.Provider
       value={{
@@ -1891,6 +2251,13 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
         deleteWithUndo,
         refresh,
         refreshRewards,
+        patchData,
+        updateProfileOptimistic,
+        hasAnyUserData,
+        effectiveFocusModules,
+        needsOnboarding,
+        saveOnboardingAndFocus,
+        updateFocusModules,
         equipCosmeticOptimistic,
         purchaseCosmeticOptimistic,
         redeemRewardOptimistic,

@@ -29,6 +29,27 @@ export interface ChatEngineResult {
   aiMode: "gemini" | "demo";
 }
 
+function canonicalizeValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeValue);
+  }
+  if (value && typeof value === "object") {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      sorted[key] = canonicalizeValue((value as Record<string, unknown>)[key]);
+    }
+    return sorted;
+  }
+  if (typeof value === "string") {
+    return value.trim().toLowerCase().replace(/\s+/g, " ");
+  }
+  return value;
+}
+
+function buildToolCallSignature(name: string, args: unknown): string {
+  return `${name}:${JSON.stringify(canonicalizeValue(args ?? {}))}`;
+}
+
 export async function runTonyChatTurn(
   params: ChatEngineInput
 ): Promise<ChatEngineResult> {
@@ -166,6 +187,7 @@ export async function runTonyChatTurn(
 
   let interaction = firstTurn.interaction;
   const activeModel = firstTurn.model;
+  const executedCallsInTurn = new Set<string>();
 
   // Multi-turn tool-calling loop (up to 6 rounds)
   for (let round = 0; round < 6; round++) {
@@ -176,49 +198,75 @@ export async function runTonyChatTurn(
       break;
     }
 
-    const toolOutputs = await Promise.all(
-      functionCalls.map(async (fc) => {
-        if (fc.type !== "function_call") return null;
-        try {
-          const { result, actionCard } = await executeTool(
-            params.userId,
-            fc.name,
-            fc.arguments ?? {},
-            execContext
-          );
-          if (actionCard) {
-            actionCards.push(actionCard);
-          }
-          return {
-            type: "function_result" as const,
-            name: fc.name,
-            call_id: fc.id,
-            result: [{ type: "text" as const, text: JSON.stringify(result) }],
-          };
-        } catch (err) {
-          return {
-            type: "function_result" as const,
-            name: fc.name,
-            call_id: fc.id,
-            is_error: true,
-            result: [
-              {
-                type: "text" as const,
-                text: JSON.stringify({
-                  ok: false,
-                  error:
-                    err instanceof Error ? err.message : "Erro ao executar tool",
-                }),
-              },
-            ],
-          };
-        }
-      })
-    );
+    // Executa ferramentas em ordem para evitar corrida/duplicidade quando a IA chama criação de quadro + meta no mesmo turno
+    const validOutputs: Array<{
+      type: "function_result";
+      name: string;
+      call_id: string;
+      is_error?: boolean;
+      result: Array<{ type: "text"; text: string }>;
+    }> = [];
 
-    const validOutputs = toolOutputs.filter(
-      (item): item is NonNullable<typeof item> => item !== null
-    );
+    for (const fc of functionCalls) {
+      if (fc.type !== "function_call") continue;
+      const callSig = buildToolCallSignature(fc.name, fc.arguments ?? {});
+      if (fc.name !== "get_overview" && executedCallsInTurn.has(callSig)) {
+        validOutputs.push({
+          type: "function_result",
+          name: fc.name,
+          call_id: fc.id,
+          result: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                ok: true,
+                duplicate: true,
+                message:
+                  "Ação idêntica já executada neste turno; ignorada para evitar duplicidade.",
+              }),
+            },
+          ],
+        });
+        continue;
+      }
+      if (fc.name !== "get_overview") {
+        executedCallsInTurn.add(callSig);
+      }
+      try {
+        const { result, actionCard } = await executeTool(
+          params.userId,
+          fc.name,
+          fc.arguments ?? {},
+          execContext
+        );
+        if (actionCard) {
+          actionCards.push(actionCard);
+        }
+        validOutputs.push({
+          type: "function_result",
+          name: fc.name,
+          call_id: fc.id,
+          result: [{ type: "text", text: JSON.stringify(result) }],
+        });
+      } catch (err) {
+        validOutputs.push({
+          type: "function_result",
+          name: fc.name,
+          call_id: fc.id,
+          is_error: true,
+          result: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                ok: false,
+                error:
+                  err instanceof Error ? err.message : "Erro ao executar tool",
+              }),
+            },
+          ],
+        });
+      }
+    }
 
     const nextTurn = await createInteractionWithFallback(
       client,

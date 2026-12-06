@@ -3,10 +3,10 @@
 import React, { useMemo, useState } from "react";
 import { BookOpen, Plus, Search, StickyNote, Trash2 } from "lucide-react";
 import { useTony } from "@/context/TonyContext";
-import type { JournalEntryType } from "@/types/domain";
+import type { JournalEntry, JournalEntryType } from "@/types/domain";
 
 export function JournalView() {
-  const { data, refresh, deleteWithUndo } = useTony();
+  const { data, patchData, deleteWithUndo } = useTony();
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
   const [entryType, setEntryType] = useState<JournalEntryType>("note");
@@ -27,20 +27,53 @@ export function JournalView() {
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!content.trim()) return;
-    await fetch("/api/journal", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        title: title.trim(),
-        content: content.trim(),
-        entryType,
-        mood,
-      }),
-    });
+    const cleanContent = content.trim();
+    const cleanTitle = title.trim();
+    if (!cleanContent) return;
+
+    const tempId = `__tmp_journal_${Date.now()}`;
+    const optimistic: JournalEntry = {
+      id: tempId,
+      userId: data?.profile.userId ?? "local",
+      title: cleanTitle,
+      content: cleanContent,
+      entryType,
+      mood,
+      tags: [],
+      createdAt: new Date().toISOString(),
+    };
     setTitle("");
     setContent("");
-    await refresh();
+    patchData((prev) => ({
+      ...prev,
+      journalEntries: [optimistic, ...prev.journalEntries],
+    }));
+
+    try {
+      const res = await fetch("/api/journal", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: cleanTitle,
+          content: cleanContent,
+          entryType,
+          mood,
+        }),
+      });
+      if (!res.ok) throw new Error("Failed");
+      const created = (await res.json()) as JournalEntry;
+      patchData((prev) => ({
+        ...prev,
+        journalEntries: prev.journalEntries.map((j) =>
+          j.id === tempId ? created : j
+        ),
+      }));
+    } catch {
+      patchData((prev) => ({
+        ...prev,
+        journalEntries: prev.journalEntries.filter((j) => j.id !== tempId),
+      }));
+    }
   };
 
   return (
