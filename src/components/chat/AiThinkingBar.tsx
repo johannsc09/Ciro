@@ -260,7 +260,7 @@ function buildSteps(ctx: PendingChatContext | null): string[] {
       pushUnique("Preparando confirmação...");
     } else {
       pushUnique("Organizando sua tarefa...");
-      pushUnique("Criando na aba Tarefas...");
+      pushUnique("Criando na aba Agenda...");
     }
   }
 

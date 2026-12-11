@@ -28,7 +28,13 @@ import { useCalendar } from "@/hooks/useCalendar";
 import { useRoutine } from "@/hooks/useRoutine";
 import { useFormatters } from "@/hooks/useFormatters";
 import { getSaoPauloNowInfo, ROUTINE_DAYS } from "@/lib/routine/helpers";
-import { extractDateKey } from "@/lib/formatters";
+import {
+  ARCHIVED_TASK_RETENTION_DAYS,
+  getArchivedTaskDaysRemaining,
+  isArchivedTaskExpired,
+  isTaskFinishedInPastDay,
+  isTaskInArchive,
+} from "@/lib/tasks/archive";
 import {
   formatRecurrenceSummary,
   getNextOccurrenceOnOrAfter,
@@ -71,12 +77,7 @@ interface TaskDisplayEntry {
 }
 
 function isFinishedInPastDay(task: TaskItem, todayKey: string): boolean {
-  if (isTaskRecurring(task)) return false;
-  if (task.status !== "done" && task.status !== "not_done") return false;
-  if (task.dueDate && task.dueDate < todayKey) return true;
-  const updatedKey = extractDateKey(task.updatedAt);
-  if (updatedKey && updatedKey < todayKey) return true;
-  return false;
+  return isTaskFinishedInPastDay(task, todayKey);
 }
 
 export function TasksView() {
@@ -84,6 +85,7 @@ export function TasksView() {
     data,
     patchData,
     archiveTasksOptimistic,
+    deleteTasksBatchOptimistic,
     tasksSubTab,
     setTasksSubTab,
   } = useTony();
@@ -117,8 +119,8 @@ export function TasksView() {
   const tomorrowKey = useMemo(() => shiftDateKey(todayKey, 1), [todayKey]);
   const yesterdayKey = useMemo(() => shiftDateKey(todayKey, -1), [todayKey]);
 
-  // Navegacao multi-dia compartilhada entre Lista e Kanban (padrao: Hoje)
-  const [filterMode, setFilterMode] = useState<TaskDateFilterMode>("day");
+  // Navegacao multi-dia compartilhada entre Lista e Kanban (padrao: Todas, mostrando automaticamente tarefas de todos os dias do calendario)
+  const [filterMode, setFilterMode] = useState<TaskDateFilterMode>("all");
   const [selectedDate, setSelectedDate] = useState<string>(todayKey);
 
   // Formulario rapido
@@ -131,11 +133,12 @@ export function TasksView() {
   const [draggedEntryKey, setDraggedEntryKey] = useState<string | null>(null);
   const [dragOverCol, setDragOverCol] = useState<TaskStatus | null>(null);
 
-  // Gaveta escondida de Arquivo / Historico
+  // Gaveta escondida de Arquivo / Historico (retencao maxima de 30 dias + selecao em lote)
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiveFilter, setArchiveFilter] = useState<
     "all" | "done" | "not_done"
   >("all");
+  const [selectedArchivedIds, setSelectedArchivedIds] = useState<string[]>([]);
 
   // Modal rapido para marcar "Nao concluida" com observacao
   const [notDoneTarget, setNotDoneTarget] = useState<TaskDisplayEntry | null>(
@@ -170,8 +173,10 @@ export function TasksView() {
 
     for (const t of allTasks) {
       const recurring = isTaskRecurring(t);
-      const isAutoArchived = autoArchive && isFinishedInPastDay(t, todayKey);
-      if (t.archived || isAutoArchived) {
+      if (isArchivedTaskExpired(t, autoArchive, todayKey)) {
+        continue;
+      }
+      if (isTaskInArchive(t, autoArchive, todayKey)) {
         archived.push(t);
         continue;
       }
@@ -203,6 +208,7 @@ export function TasksView() {
       const isPastDay = selectedDate < todayKey;
       for (const t of allTasks) {
         const recurring = isTaskRecurring(t);
+        if (isArchivedTaskExpired(t, autoArchive, todayKey)) continue;
         if (!isPastDay && t.archived) continue;
         if (!isTaskActiveOnDate(t, selectedDate)) continue;
         entries.push({
@@ -259,8 +265,8 @@ export function TasksView() {
     // filterMode === "all"
     for (const t of allTasks) {
       const recurring = isTaskRecurring(t);
-      const isAutoArchived = autoArchive && isFinishedInPastDay(t, todayKey);
-      if (t.archived || isAutoArchived) continue;
+      if (isArchivedTaskExpired(t, autoArchive, todayKey)) continue;
+      if (isTaskInArchive(t, autoArchive, todayKey)) continue;
       if (recurring) {
         const nextDate = getNextOccurrenceOnOrAfter(getTaskRule(t), todayKey);
         if (!nextDate) continue;
@@ -320,6 +326,40 @@ export function TasksView() {
     if (archiveFilter === "all") return archivedTasks;
     return archivedTasks.filter((t) => t.status === archiveFilter);
   }, [archiveFilter, archivedTasks]);
+
+  const validSelectedArchivedIdSet = useMemo(() => {
+    const visibleIds = new Set(filteredArchivedTasks.map((t) => t.id));
+    return new Set(selectedArchivedIds.filter((id) => visibleIds.has(id)));
+  }, [filteredArchivedTasks, selectedArchivedIds]);
+
+  const allFilteredArchivedSelected =
+    filteredArchivedTasks.length > 0 &&
+    validSelectedArchivedIdSet.size === filteredArchivedTasks.length;
+
+  const toggleArchiveSelection = (taskId: string) => {
+    setSelectedArchivedIds((prev) =>
+      prev.includes(taskId)
+        ? prev.filter((id) => id !== taskId)
+        : [...prev, taskId]
+    );
+  };
+
+  const toggleSelectAllArchived = () => {
+    if (allFilteredArchivedSelected) {
+      setSelectedArchivedIds([]);
+    } else {
+      setSelectedArchivedIds(filteredArchivedTasks.map((t) => t.id));
+    }
+  };
+
+  const handleDeleteSelectedArchived = async () => {
+    if (validSelectedArchivedIdSet.size === 0) return;
+    const targets = filteredArchivedTasks.filter((t) =>
+      validSelectedArchivedIdSet.has(t.id)
+    );
+    setSelectedArchivedIds([]);
+    await deleteTasksBatchOptimistic(targets);
+  };
 
   // Agrupamento por data para os modos "Esta semana" e "Todas" na Lista
   const groupedListSections = useMemo(() => {
@@ -505,11 +545,11 @@ export function TasksView() {
   return (
     <div className="h-full overflow-x-hidden overflow-y-auto bg-[var(--bg-canvas)] px-4 py-6 text-[var(--ink-primary)] sm:px-8">
       <div className="mx-auto max-w-6xl space-y-5">
-        {/* Cabecalho: Calendario em 1o lugar! */}
+        {/* Cabecalho: Agenda (Calendario em 1o lugar!) */}
         <div className="ciro-reveal ciro-reveal-1 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="font-editorial text-2xl font-medium text-[var(--ink-primary)] sm:text-3xl">
-              Tarefas
+              Agenda
             </h1>
             <p className="text-xs text-[var(--ink-secondary)]">
               Calendário unificado com rotina, eventos, aniversários, Lista e Kanban.
@@ -607,8 +647,22 @@ export function TasksView() {
                 </button>
               </div>
 
-              {/* Chips rapidos: Hoje | Esta semana | Todas | Sem data */}
+              {/* Chips rapidos: Todas | Hoje | Esta semana | Sem data */}
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilterMode("all");
+                    setCustomDueDate(null);
+                  }}
+                  className={`min-h-[34px] rounded-xl border px-3 py-1 font-semibold transition ${
+                    filterMode === "all"
+                      ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  Todas
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -637,20 +691,6 @@ export function TasksView() {
                   }`}
                 >
                   Esta semana
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFilterMode("all");
-                    setCustomDueDate(null);
-                  }}
-                  className={`min-h-[34px] rounded-xl border px-3 py-1 font-semibold transition ${
-                    filterMode === "all"
-                      ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                      : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                  }`}
-                >
-                  Todas
                 </button>
                 <button
                   type="button"
@@ -905,7 +945,7 @@ export function TasksView() {
               </section>
             )}
 
-            {/* Gaveta escondida: Arquivo / Historico */}
+            {/* Gaveta escondida: Arquivo / Historico (retencao max 30 dias + selecao em lote) */}
             {archiveOpen && (
               <section
                 aria-label="Arquivo de tarefas"
@@ -917,7 +957,7 @@ export function TasksView() {
                       Arquivo e Histórico
                     </h2>
                     <p className="text-[11px] text-[var(--ink-secondary)]">
-                      Tarefas concluídas, não concluídas ou arquivadas de dias anteriores.
+                      Itens arquivados permanecem aqui por até {ARCHIVED_TASK_RETENTION_DAYS} dias e são excluídos automaticamente depois desse prazo.
                     </p>
                   </div>
                   <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5 text-[11px]">
@@ -944,84 +984,150 @@ export function TasksView() {
                   </div>
                 </div>
 
+                {/* Barra de selecao em lote no Arquivo */}
+                {filteredArchivedTasks.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={toggleSelectAllArchived}
+                        className="inline-flex min-h-[30px] items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold text-[var(--ink-primary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                      >
+                        <span>
+                          {allFilteredArchivedSelected
+                            ? "Desmarcar tudo"
+                            : `Selecionar tudo (${filteredArchivedTasks.length})`}
+                        </span>
+                      </button>
+                      {validSelectedArchivedIdSet.size > 0 && (
+                        <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                          {validSelectedArchivedIdSet.size}{" "}
+                          {validSelectedArchivedIdSet.size === 1
+                            ? "selecionada"
+                            : "selecionadas"}
+                        </span>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={validSelectedArchivedIdSet.size === 0}
+                      onClick={() => void handleDeleteSelectedArchived()}
+                      className="inline-flex min-h-[30px] items-center gap-1.5 rounded-lg border border-[var(--clay-border)] bg-[var(--clay-bg)] px-2.5 text-[11px] font-semibold text-[var(--clay-ink)] transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      <Trash2 aria-hidden={true} className="h-3.5 w-3.5" />
+                      <span>
+                        Excluir selecionadas
+                        {validSelectedArchivedIdSet.size > 0
+                          ? ` (${validSelectedArchivedIdSet.size})`
+                          : ""}
+                      </span>
+                    </button>
+                  </div>
+                )}
+
                 {filteredArchivedTasks.length === 0 ? (
                   <p className="py-4 text-center text-xs text-[var(--ink-muted)]">
                     Nenhuma tarefa neste filtro do arquivo.
                   </p>
                 ) : (
                   <div className="max-h-80 space-y-2 overflow-y-auto pr-1">
-                    {filteredArchivedTasks.map((t) => (
-                      <div
-                        key={t.id}
-                        className="flex w-full min-w-0 flex-wrap items-start justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5"
-                      >
-                        <div className="min-w-0 flex-1 space-y-0.5">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span
-                              className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
-                                t.status === "done"
-                                  ? "bg-[var(--sage-bg)] text-[var(--sage-ink)]"
-                                  : t.status === "not_done"
-                                    ? "bg-[var(--clay-bg)] text-[var(--clay-ink)]"
-                                    : "bg-[var(--bg-subtle)] text-[var(--ink-secondary)]"
-                              }`}
-                            >
-                              {t.status === "done"
-                                ? "Concluída"
-                                : t.status === "not_done"
-                                  ? "Não concluída"
-                                  : "Arquivada"}
-                            </span>
-                            <span
-                              className={`break-words text-xs font-semibold [overflow-wrap:anywhere] ${
-                                t.status === "done"
-                                  ? "text-[var(--ink-muted)] line-through"
-                                  : "text-[var(--ink-primary)]"
-                              }`}
-                            >
-                              {t.title}
-                            </span>
-                          </div>
-                          {t.dueDate && (
-                            <div className="text-[11px] tabular-nums text-[var(--ink-muted)]">
-                              Data: {formatDate(t.dueDate)}
-                            </div>
-                          )}
-                          {t.statusNote && (
-                            <div className="flex items-start gap-1 pt-0.5 text-[11px] text-[var(--ink-secondary)]">
-                              <FileText
-                                aria-hidden={true}
-                                className="mt-0.5 h-3 w-3 shrink-0"
-                              />
-                              <span className="break-words [overflow-wrap:anywhere]">
-                                {t.statusNote}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => void restoreArchivedTask(t)}
-                            className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold text-[var(--ink-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
-                          >
-                            <ArchiveRestore
-                              aria-hidden={true}
-                              className="h-3 w-3"
+                    {filteredArchivedTasks.map((t) => {
+                      const isSelected = validSelectedArchivedIdSet.has(t.id);
+                      const daysLeft = getArchivedTaskDaysRemaining(t, todayKey);
+                      const expiryLabel =
+                        daysLeft <= 0
+                          ? "Expira hoje"
+                          : daysLeft === 1
+                            ? "Expira em 1 dia"
+                            : `Expira em ${daysLeft} dias`;
+                      return (
+                        <div
+                          key={t.id}
+                          className={`flex w-full min-w-0 flex-wrap items-start justify-between gap-2 rounded-xl border px-3.5 py-2.5 transition ${
+                            isSelected
+                              ? "border-[var(--accent)] bg-[var(--accent-soft)]/30"
+                              : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]"
+                          }`}
+                        >
+                          <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => toggleArchiveSelection(t.id)}
+                              aria-label={`Selecionar tarefa arquivada ${t.title}`}
+                              className="mt-1 h-4 w-4 shrink-0 cursor-pointer rounded accent-[var(--accent)]"
                             />
-                            <span>Restaurar</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void deleteCalendarTask(t)}
-                            aria-label={`Excluir tarefa ${t.title}`}
-                            className="rounded-lg p-1.5 text-[var(--ink-secondary)] hover:bg-[var(--clay-bg)] hover:text-[var(--clay-ink)]"
-                          >
-                            <Trash2 aria-hidden={true} className="h-3.5 w-3.5" />
-                          </button>
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
+                                    t.status === "done"
+                                      ? "bg-[var(--sage-bg)] text-[var(--sage-ink)]"
+                                      : t.status === "not_done"
+                                        ? "bg-[var(--clay-bg)] text-[var(--clay-ink)]"
+                                        : "bg-[var(--bg-subtle)] text-[var(--ink-secondary)]"
+                                  }`}
+                                >
+                                  {t.status === "done"
+                                    ? "Concluída"
+                                    : t.status === "not_done"
+                                      ? "Não concluída"
+                                      : "Arquivada"}
+                                </span>
+                                <span
+                                  className={`break-words text-xs font-semibold [overflow-wrap:anywhere] ${
+                                    t.status === "done"
+                                      ? "text-[var(--ink-muted)] line-through"
+                                      : "text-[var(--ink-primary)]"
+                                  }`}
+                                >
+                                  {t.title}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] tabular-nums text-[var(--ink-muted)]">
+                                {t.dueDate && (
+                                  <span>Data: {formatDate(t.dueDate)}</span>
+                                )}
+                                <span>{expiryLabel}</span>
+                              </div>
+                              {t.statusNote && (
+                                <div className="flex items-start gap-1 pt-0.5 text-[11px] text-[var(--ink-secondary)]">
+                                  <FileText
+                                    aria-hidden={true}
+                                    className="mt-0.5 h-3 w-3 shrink-0"
+                                  />
+                                  <span className="break-words [overflow-wrap:anywhere]">
+                                    {t.statusNote}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => void restoreArchivedTask(t)}
+                              className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold text-[var(--ink-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                            >
+                              <ArchiveRestore
+                                aria-hidden={true}
+                                className="h-3 w-3"
+                              />
+                              <span>Restaurar</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void deleteCalendarTask(t)}
+                              aria-label={`Excluir tarefa ${t.title}`}
+                              className="rounded-lg p-1.5 text-[var(--ink-secondary)] hover:bg-[var(--clay-bg)] hover:text-[var(--clay-ink)]"
+                            >
+                              <Trash2 aria-hidden={true} className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </section>
@@ -1031,15 +1137,17 @@ export function TasksView() {
             {viewMode === "list" && (
               <div className="ciro-reveal ciro-reveal-3 space-y-4">
                 {groupedListSections.every((g) => g.items.length === 0) ? (
-                  <div className="rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-8 text-center text-xs text-[var(--ink-secondary)]">
-                    {filterMode === "day"
-                      ? `Nenhuma tarefa marcada para ${selectedDayLabel}. Crie acima ou navegue para outro dia.`
-                      : filterMode === "week"
-                        ? "Nenhuma tarefa planejada para os próximos 7 dias."
-                        : filterMode === "undated"
-                          ? "Nenhuma tarefa sem data definida."
-                          : "Nenhuma tarefa ativa no momento. Crie uma tarefa acima ou consulte o Arquivo."}
-                  </div>
+                  !showOverdueBlock && (
+                    <div className="rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-8 text-center text-xs text-[var(--ink-secondary)]">
+                      {filterMode === "day"
+                        ? `Nenhuma tarefa marcada para ${selectedDayLabel}. Crie acima ou navegue para outro dia.`
+                        : filterMode === "week"
+                          ? "Nenhuma tarefa planejada para os próximos 7 dias."
+                          : filterMode === "undated"
+                            ? "Nenhuma tarefa sem data definida."
+                            : "Nenhuma tarefa ativa no momento. Crie uma tarefa acima ou consulte o Arquivo."}
+                    </div>
+                  )
                 ) : (
                   groupedListSections.map((group) => (
                     <div key={group.groupKey} className="space-y-2">

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/api-auth";
-import { archiveTasksBatch } from "@/lib/data/repository";
+import { archiveTasksBatch, deleteTasksBatch } from "@/lib/data/repository";
 
 export async function POST(req: NextRequest) {
   const auth = await requireSession();
@@ -11,9 +11,15 @@ export async function POST(req: NextRequest) {
     const taskIds = Array.isArray(body.taskIds)
       ? body.taskIds.filter((id): id is string => typeof id === "string")
       : [];
+    const action = body.action === "delete" ? "delete" : "archive";
+
+    if (action === "delete") {
+      const count = await deleteTasksBatch(auth.session.userId, taskIds);
+      return NextResponse.json({ ok: true, count });
+    }
+
     const archived =
       typeof body.archived === "boolean" ? body.archived : true;
-
     const count = await archiveTasksBatch(
       auth.session.userId,
       taskIds,

@@ -832,7 +832,7 @@ const TOOL_SPECS: ToolSpec[] = [
   {
     name: "create_routine_block",
     description:
-      "Cria um ou mais blocos na Rotina Semanal (Tarefas > Rotina). Cada dia marcado gera um bloco independente. Se houver conflito de horário com bloco existente e allow_overlap=false, retorna needs_confirmation=true listando o conflito para perguntar ao usuário antes de sobrepor.",
+      "Cria um ou mais blocos na rotina da aba Agenda > Calendário. Se houver conflito de horário com bloco existente e allow_overlap=false, retorna needs_confirmation=true listando o conflito para perguntar ao usuário antes de sobrepor.",
     parameters: {
       type: "object",
       properties: {

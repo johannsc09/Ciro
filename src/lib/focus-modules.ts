@@ -18,10 +18,10 @@ export const FOCUS_MODULES_META: FocusModuleMeta[] = [
   },
   {
     id: "tasks",
-    label: "Tarefas",
-    shortDesc: "Afazeres do dia, Kanban e prazos",
-    firstStepLabel: "Adicionar sua primeira tarefa",
-    firstStepCta: "Abrir Tarefas",
+    label: "Agenda",
+    shortDesc: "Calendário, rotina, lista e Kanban",
+    firstStepLabel: "Adicionar sua primeira tarefa ou compromisso",
+    firstStepCta: "Abrir Agenda",
   },
   {
     id: "habits",

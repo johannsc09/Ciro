@@ -82,6 +82,7 @@ import {
   isValidIsoDateKey,
   normalizeRecurrenceFields,
 } from "@/lib/recurrence";
+import { isArchivedTaskExpired } from "@/lib/tasks/archive";
 import {
   buildHabitLogSourceKey,
   buildResolutionSourceKey,
@@ -615,6 +616,16 @@ export async function getOverview(
 ): Promise<OverviewPayload> {
   if (isLocalMode(userId)) {
     const store = readLocalStore();
+    const todayKey = todayDateKey();
+    const autoArchiveLocal = store.profile.autoArchiveTasks ?? true;
+    const expiredLocalIds = store.tasks
+      .filter((t) => isArchivedTaskExpired(t, autoArchiveLocal, todayKey))
+      .map((t) => t.id);
+    if (expiredLocalIds.length > 0) {
+      const expSet = new Set(expiredLocalIds);
+      store.tasks = store.tasks.filter((t) => !expSet.has(t.id));
+      void deleteTasksBatch(userId, expiredLocalIds).catch(() => {});
+    }
     const rewards = await getRewardsOverviewFromContext(userId, {
       tasks: store.tasks,
       habits: store.habits,
@@ -852,7 +863,27 @@ export async function getOverview(
     createdAt: l.created_at,
   }));
 
-  const tasksList: TaskItem[] = (tasksRes.data ?? []).map((t) => mapTaskRow(t));
+  const rawTasksList: TaskItem[] = (tasksRes.data ?? []).map((t) =>
+    mapTaskRow(t)
+  );
+  const todayKey = todayDateKey();
+  const autoArchivePref = profile.autoArchiveTasks ?? true;
+  const expiredArchivedIds = rawTasksList
+    .filter((t) => isArchivedTaskExpired(t, autoArchivePref, todayKey))
+    .map((t) => t.id);
+  const expiredSet = new Set(expiredArchivedIds);
+  const tasksList: TaskItem[] =
+    expiredArchivedIds.length > 0
+      ? rawTasksList.filter((t) => !expiredSet.has(t.id))
+      : rawTasksList;
+  if (expiredArchivedIds.length > 0) {
+    void supabase
+      .from("tasks")
+      .delete()
+      .eq("user_id", userId)
+      .in("id", expiredArchivedIds)
+      .then(() => undefined, () => undefined);
+  }
 
   const resolutionBoardsList: ResolutionBoard[] = (
     resBoardsRes.error ? [] : resBoardsRes.data ?? []
@@ -3336,6 +3367,33 @@ export async function archiveTasksBatch(
   const { data, error } = await supabase
     .from("tasks")
     .update({ archived, updated_at: now })
+    .eq("user_id", userId)
+    .in("id", cleanIds)
+    .select("id");
+  if (error) throw error;
+  return (data ?? []).length;
+}
+
+export async function deleteTasksBatch(
+  userId: string,
+  taskIds: string[]
+): Promise<number> {
+  const cleanIds = Array.from(new Set(taskIds.filter(Boolean)));
+  if (cleanIds.length === 0) return 0;
+
+  if (isLocalMode(userId)) {
+    return updateLocalStore((store) => {
+      const idSet = new Set(cleanIds);
+      const before = store.tasks.length;
+      store.tasks = store.tasks.filter((t) => !idSet.has(t.id));
+      return before - store.tasks.length;
+    });
+  }
+
+  const supabase = await getDb();
+  const { data, error } = await supabase
+    .from("tasks")
+    .delete()
     .eq("user_id", userId)
     .in("id", cleanIds)
     .select("id");

@@ -568,7 +568,7 @@ function CiroMemoryModalContent({
                         Arquivar automaticamente tarefas finalizadas de dias anteriores
                       </strong>
                       <span className="mt-0.5 block text-[11px] text-[var(--ink-secondary)]">
-                        Move tarefas concluídas ou não concluídas de datas passadas para a gaveta escondida Arquivo na Lista e no Kanban.
+                        Move tarefas concluídas ou não concluídas de datas passadas para a gaveta Arquivo na Agenda. Itens arquivados são removidos automaticamente após 30 dias.
                       </span>
                     </span>
                   </label>

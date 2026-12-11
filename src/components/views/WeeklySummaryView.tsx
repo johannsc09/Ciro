@@ -267,7 +267,7 @@ export function WeeklySummaryView() {
             </div>
           ) : (
             <p className="mt-2 text-xs text-[var(--ink-secondary)]">
-              Crie seus blocos na aba Tarefas &gt; Rotina para acompanhar sua
+              Crie seus blocos na aba Agenda &gt; Calendário para acompanhar sua
               consistência por dia da semana e por turno (manhã, tarde e noite).
             </p>
           )}

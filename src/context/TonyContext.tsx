@@ -174,6 +174,7 @@ interface TonyContextValue {
     statusNote?: string | null
   ) => Promise<void>;
   archiveTasksOptimistic: (taskIds: string[], archived?: boolean) => Promise<void>;
+  deleteTasksBatchOptimistic: (tasksToDelete: TaskItem[]) => Promise<void>;
   toggleBillPaymentOptimistic: (
     subscriptionId: string,
     monthKey: string,
@@ -1485,6 +1486,65 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
     [data]
   );
 
+  const deleteTasksBatchOptimistic = useCallback(
+    async (tasksToDelete: TaskItem[]) => {
+      if (tasksToDelete.length === 0) return;
+      const prevSnapshot = data;
+      const idSet = new Set(tasksToDelete.map((t) => t.id));
+      const ids = Array.from(idSet);
+
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              tasks: prev.tasks.filter((t) => !idSet.has(t.id)),
+            }
+          : prev
+      );
+
+      showUndoAction(
+        tasksToDelete.length === 1
+          ? `Tarefa excluída: ${tasksToDelete[0].title}`
+          : `${tasksToDelete.length} tarefas excluídas do arquivo`,
+        async () => {
+          await Promise.all(
+            tasksToDelete.map((t) =>
+              fetch("/api/tasks", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  title: t.title,
+                  description: t.description,
+                  priority: t.priority,
+                  status: t.status,
+                  dueDate: t.dueDate ?? null,
+                  startTime: t.startTime ?? null,
+                  endTime: t.endTime ?? null,
+                  statusNote: t.statusNote ?? null,
+                  archived: t.archived ?? true,
+                  isRoutineBreaker: t.isRoutineBreaker ?? false,
+                }),
+              })
+            )
+          );
+          await refresh();
+        }
+      );
+
+      try {
+        const res = await fetch("/api/tasks/organize", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "delete", taskIds: ids }),
+        });
+        if (!res.ok) throw new Error("Falha ao excluir em lote");
+      } catch {
+        if (prevSnapshot) setData(prevSnapshot);
+      }
+    },
+    [data, refresh, showUndoAction]
+  );
+
   const toggleBillPaymentOptimistic = useCallback(
     async (subscriptionId: string, monthKey: string, paid: boolean) => {
       const prevSnapshot = data;
@@ -2678,6 +2738,7 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
         setTaskStatusOptimistic,
         setTaskOccurrenceStatusOptimistic,
         archiveTasksOptimistic,
+        deleteTasksBatchOptimistic,
         toggleBillPaymentOptimistic,
         saveCreditCardOptimistic,
         saveCardInvoiceOptimistic,

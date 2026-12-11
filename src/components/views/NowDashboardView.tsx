@@ -1376,7 +1376,7 @@ export function NowDashboardView() {
                   onClick={() => setActiveTab("tasks")}
                   className="text-xs font-semibold text-[var(--accent)] hover:underline"
                 >
-                  Abrir tarefas
+                  Abrir Agenda
                 </button>
               </div>
 

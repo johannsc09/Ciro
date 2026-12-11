@@ -1361,7 +1361,7 @@ export function ResolutionsView() {
         tasks: [createdTask, ...prev.tasks],
       }));
     }
-    notify(`"${node.title}" enviada para Tarefas!`);
+    notify(`"${node.title}" enviada para a Agenda!`);
   };
 
   const handleConvertToGoal = async (node: ResolutionNode) => {
@@ -3337,7 +3337,7 @@ export function ResolutionsView() {
                       className="flex items-center justify-center gap-1 rounded-xl border border-[var(--mist-border)] bg-[var(--mist-bg)] py-2 text-xs font-semibold text-[var(--mist-ink)] hover:opacity-90"
                     >
                       <CheckSquare aria-hidden={true} className="h-3.5 w-3.5" />
-                      <span>Ver em Tarefas</span>
+                      <span>Ver na Agenda</span>
                     </button>
                   ) : (
                     <button
