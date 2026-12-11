@@ -15,7 +15,10 @@ import type {
   FinanceScope,
   FocusModule,
   Habit,
+  HabitFrequencyType,
+  HabitGoalType,
   HabitLog,
+  HabitLogStatus,
   HabitWithStats,
   JournalEntry,
   JournalEntryType,
@@ -64,6 +67,12 @@ import {
   resolveInvoiceMonthKey,
   type InstallmentInterestMode,
 } from "@/lib/finances/card-math";
+import {
+  computeHabitWithStats,
+  convertHabitUnit,
+  normalizeUnitAlias,
+  resolveLogStatusForQuant,
+} from "@/lib/habits/habit-math";
 import {
   DEFAULT_CURRENCY_CODE,
   DEFAULT_DATE_FORMAT,
@@ -130,38 +139,58 @@ function shiftDateKey(dateKey: string, deltaDays: number): string {
   return dt.toISOString().slice(0, 10);
 }
 
+function mapHabitRow(h: Record<string, any>): Habit {
+  const freqType: HabitFrequencyType =
+    h.frequency_type === "days" || h.frequency_type === "weekly" || h.frequency_type === "daily"
+      ? h.frequency_type
+      : h.frequency === "weekly"
+        ? "weekly"
+        : "daily";
+  const freqDays = Array.isArray(h.frequency_days)
+    ? h.frequency_days.map(Number).filter((d: number) => d >= 0 && d <= 6)
+    : [1, 2, 3, 4, 5];
+  const goalType: HabitGoalType = h.goal_type === "quant" ? "quant" : "check";
+  return {
+    id: h.id,
+    userId: h.user_id,
+    name: h.name,
+    icon: h.icon ?? "sparkles",
+    color: h.color ?? "#E2A068",
+    frequency: h.frequency === "weekly" ? "weekly" : "daily",
+    frequencyType: freqType,
+    frequencyDays: freqDays.length > 0 ? freqDays : [1, 2, 3, 4, 5],
+    weeklyTarget: Math.min(6, Math.max(1, Number(h.weekly_target ?? 3))),
+    goalType,
+    targetValue: Math.max(0.01, Number(h.target_value ?? 1)),
+    stepValue: Math.max(0.01, Number(h.step_value ?? 1)),
+    unit: normalizeUnitAlias(h.unit ?? ""),
+    showOnNow: h.show_on_now !== false,
+    createdAt: h.created_at,
+  };
+}
+
+function mapHabitLogRow(l: Record<string, any>): HabitLog {
+  const status: HabitLogStatus =
+    l.status === "partial" || l.status === "excused" || l.status === "done"
+      ? l.status
+      : "done";
+  return {
+    id: l.id,
+    userId: l.user_id,
+    habitId: l.habit_id,
+    completedDate: String(l.completed_date).slice(0, 10),
+    progressValue: Number(l.progress_value ?? 1),
+    status,
+    createdAt: l.created_at,
+  };
+}
+
 export function computeHabitStats(
   habits: Habit[],
   logs: HabitLog[]
 ): HabitWithStats[] {
   const today = todayDateKey();
-  const yesterday = shiftDateKey(today, -1);
-
-  return habits.map((habit) => {
-    const dates = Array.from(
-      new Set(
-        logs
-          .filter((l) => l.habitId === habit.id)
-          .map((l) => l.completedDate)
-      )
-    ).sort();
-    const dateSet = new Set(dates);
-    const completedToday = dateSet.has(today);
-
-    let streak = 0;
-    let cursor = completedToday ? today : dateSet.has(yesterday) ? yesterday : "";
-    while (cursor && dateSet.has(cursor)) {
-      streak += 1;
-      cursor = shiftDateKey(cursor, -1);
-    }
-
-    return {
-      ...habit,
-      streak,
-      completedToday,
-      completedDates: dates,
-    };
-  });
+  return habits.map((habit) => computeHabitWithStats(habit, logs, today));
 }
 
 function isLocalMode(userId: string): boolean {
@@ -563,23 +592,11 @@ export async function getPromptContext(
 
   const profile = mapProfileRow(profileRes.data, userId);
 
-  const habits: Habit[] = (habitsRes.data ?? []).map((h) => ({
-    id: h.id,
-    userId: h.user_id,
-    name: h.name,
-    icon: h.icon,
-    color: h.color,
-    frequency: h.frequency,
-    createdAt: h.created_at,
-  }));
+  const habits: Habit[] = (habitsRes.data ?? []).map((h) => mapHabitRow(h));
 
-  const habitLogs: HabitLog[] = (habitLogsRes.data ?? []).map((l) => ({
-    id: l.id,
-    userId: l.user_id,
-    habitId: l.habit_id,
-    completedDate: l.completed_date,
-    createdAt: l.created_at,
-  }));
+  const habitLogs: HabitLog[] = (habitLogsRes.data ?? []).map((l) =>
+    mapHabitLogRow(l)
+  );
 
   const routineBlocks: RoutineBlock[] = (
     routineBlocksRes.error ? [] : routineBlocksRes.data ?? []
@@ -845,23 +862,11 @@ export async function getOverview(
 
   const profile = mapProfileRow(profileRes.data, userId);
 
-  const habits: Habit[] = (habitsRes.data ?? []).map((h) => ({
-    id: h.id,
-    userId: h.user_id,
-    name: h.name,
-    icon: h.icon,
-    color: h.color,
-    frequency: h.frequency,
-    createdAt: h.created_at,
-  }));
+  const habits: Habit[] = (habitsRes.data ?? []).map((h) => mapHabitRow(h));
 
-  const habitLogs: HabitLog[] = (habitLogsRes.data ?? []).map((l) => ({
-    id: l.id,
-    userId: l.user_id,
-    habitId: l.habit_id,
-    completedDate: l.completed_date,
-    createdAt: l.created_at,
-  }));
+  const habitLogs: HabitLog[] = (habitLogsRes.data ?? []).map((l) =>
+    mapHabitLogRow(l)
+  );
 
   const rawTasksList: TaskItem[] = (tasksRes.data ?? []).map((t) =>
     mapTaskRow(t)
@@ -3656,18 +3661,62 @@ export async function createHabit(
     icon?: string;
     color?: string;
     frequency?: "daily" | "weekly";
+    frequencyType?: HabitFrequencyType;
+    frequencyDays?: number[];
+    weeklyTarget?: number;
+    goalType?: HabitGoalType;
+    targetValue?: number;
+    stepValue?: number;
+    unit?: string;
+    showOnNow?: boolean;
   }
 ): Promise<Habit> {
   const now = new Date().toISOString();
+  const frequencyType: HabitFrequencyType =
+    input.frequencyType ?? (input.frequency === "weekly" ? "weekly" : "daily");
+  const frequency: "daily" | "weekly" =
+    frequencyType === "daily" ? "daily" : "weekly";
+  const frequencyDays =
+    Array.isArray(input.frequencyDays) && input.frequencyDays.length > 0
+      ? Array.from(
+          new Set(
+            input.frequencyDays
+              .map(Number)
+              .filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
+          )
+        ).sort((a, b) => a - b)
+      : [1, 2, 3, 4, 5];
+  const weeklyTarget = Math.min(6, Math.max(1, Math.round(input.weeklyTarget ?? 3)));
+  const goalType: HabitGoalType = input.goalType === "quant" ? "quant" : "check";
+  const targetValue =
+    goalType === "quant"
+      ? Math.max(0.01, Number(input.targetValue ?? 1))
+      : 1;
+  const stepValue =
+    goalType === "quant"
+      ? Math.max(0.01, Number(input.stepValue ?? 1))
+      : 1;
+  const unit = goalType === "quant" ? normalizeUnitAlias(input.unit ?? "") : "";
+  const showOnNow = input.showOnNow !== false;
+  const color = input.color?.trim() || "#E2A068";
+
   if (isLocalMode(userId)) {
     return updateLocalStore((store) => {
       const habit: Habit = {
         id: crypto.randomUUID(),
         userId,
-        name: input.name,
+        name: input.name.trim(),
         icon: input.icon ?? "sparkles",
-        color: input.color ?? "emerald",
-        frequency: input.frequency ?? "daily",
+        color,
+        frequency,
+        frequencyType,
+        frequencyDays,
+        weeklyTarget,
+        goalType,
+        targetValue,
+        stepValue,
+        unit,
+        showOnNow,
         createdAt: now,
       };
       store.habits.push(habit);
@@ -3679,23 +3728,23 @@ export async function createHabit(
     .from("habits")
     .insert({
       user_id: userId,
-      name: input.name,
+      name: input.name.trim(),
       icon: input.icon ?? "sparkles",
-      color: input.color ?? "emerald",
-      frequency: input.frequency ?? "daily",
+      color,
+      frequency,
+      frequency_type: frequencyType,
+      frequency_days: frequencyDays,
+      weekly_target: weeklyTarget,
+      goal_type: goalType,
+      target_value: targetValue,
+      step_value: stepValue,
+      unit,
+      show_on_now: showOnNow,
     })
     .select("*")
     .single();
   if (error) throw error;
-  return {
-    id: data.id,
-    userId: data.user_id,
-    name: data.name,
-    icon: data.icon,
-    color: data.color,
-    frequency: data.frequency,
-    createdAt: data.created_at,
-  };
+  return mapHabitRow(data);
 }
 
 export async function updateHabit(
@@ -3706,25 +3755,89 @@ export async function updateHabit(
     icon: string;
     color: string;
     frequency: "daily" | "weekly";
+    frequencyType: HabitFrequencyType;
+    frequencyDays: number[];
+    weeklyTarget: number;
+    goalType: HabitGoalType;
+    targetValue: number;
+    stepValue: number;
+    unit: string;
+    showOnNow: boolean;
   }>
 ): Promise<Habit | null> {
   if (isLocalMode(userId)) {
     return updateLocalStore((store) => {
       const h = store.habits.find((item) => item.id === id);
       if (!h) return null;
-      if (patch.name !== undefined) h.name = patch.name;
+      if (patch.name !== undefined) h.name = patch.name.trim();
       if (patch.icon !== undefined) h.icon = patch.icon;
       if (patch.color !== undefined) h.color = patch.color;
-      if (patch.frequency !== undefined) h.frequency = patch.frequency;
-      return h;
+      if (patch.frequencyType !== undefined) {
+        h.frequencyType = patch.frequencyType;
+        h.frequency = patch.frequencyType === "daily" ? "daily" : "weekly";
+      } else if (patch.frequency !== undefined) {
+        h.frequency = patch.frequency;
+        h.frequencyType = patch.frequency;
+      }
+      if (patch.frequencyDays !== undefined) {
+        const cleanDays = Array.from(
+          new Set(
+            patch.frequencyDays
+              .map(Number)
+              .filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
+          )
+        ).sort((a, b) => a - b);
+        if (cleanDays.length > 0) h.frequencyDays = cleanDays;
+      }
+      if (patch.weeklyTarget !== undefined) {
+        h.weeklyTarget = Math.min(6, Math.max(1, Math.round(patch.weeklyTarget)));
+      }
+      if (patch.goalType !== undefined) h.goalType = patch.goalType;
+      if (patch.targetValue !== undefined) {
+        h.targetValue = Math.max(0.01, Number(patch.targetValue));
+      }
+      if (patch.stepValue !== undefined) {
+        h.stepValue = Math.max(0.01, Number(patch.stepValue));
+      }
+      if (patch.unit !== undefined) h.unit = normalizeUnitAlias(patch.unit);
+      if (patch.showOnNow !== undefined) h.showOnNow = patch.showOnNow;
+      return { ...h };
     });
   }
   const supabase = await getDb();
   const payload: Record<string, unknown> = {};
-  if (patch.name !== undefined) payload.name = patch.name;
+  if (patch.name !== undefined) payload.name = patch.name.trim();
   if (patch.icon !== undefined) payload.icon = patch.icon;
   if (patch.color !== undefined) payload.color = patch.color;
-  if (patch.frequency !== undefined) payload.frequency = patch.frequency;
+  if (patch.frequencyType !== undefined) {
+    payload.frequency_type = patch.frequencyType;
+    payload.frequency = patch.frequencyType === "daily" ? "daily" : "weekly";
+  } else if (patch.frequency !== undefined) {
+    payload.frequency = patch.frequency;
+    payload.frequency_type = patch.frequency;
+  }
+  if (patch.frequencyDays !== undefined) {
+    const cleanDays = Array.from(
+      new Set(
+        patch.frequencyDays
+          .map(Number)
+          .filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
+      )
+    ).sort((a, b) => a - b);
+    if (cleanDays.length > 0) payload.frequency_days = cleanDays;
+  }
+  if (patch.weeklyTarget !== undefined) {
+    payload.weekly_target = Math.min(6, Math.max(1, Math.round(patch.weeklyTarget)));
+  }
+  if (patch.goalType !== undefined) payload.goal_type = patch.goalType;
+  if (patch.targetValue !== undefined) {
+    payload.target_value = Math.max(0.01, Number(patch.targetValue));
+  }
+  if (patch.stepValue !== undefined) {
+    payload.step_value = Math.max(0.01, Number(patch.stepValue));
+  }
+  if (patch.unit !== undefined) payload.unit = normalizeUnitAlias(patch.unit);
+  if (patch.showOnNow !== undefined) payload.show_on_now = patch.showOnNow;
 
   const { data, error } = await supabase
     .from("habits")
@@ -3734,15 +3847,40 @@ export async function updateHabit(
     .select("*")
     .single();
   if (error || !data) return null;
-  return {
-    id: data.id,
-    userId: data.user_id,
-    name: data.name,
-    icon: data.icon,
-    color: data.color,
-    frequency: data.frequency,
-    createdAt: data.created_at,
-  };
+  return mapHabitRow(data);
+}
+
+async function fetchSingleHabitWithStats(
+  userId: string,
+  habitId: string
+): Promise<HabitWithStats | null> {
+  if (isLocalMode(userId)) {
+    const store = readLocalStore();
+    return (
+      computeHabitStats(store.habits, store.habitLogs).find(
+        (h) => h.id === habitId
+      ) ?? null
+    );
+  }
+  const supabase = await getDb();
+  const [{ data: habitRow }, { data: logRows }] = await Promise.all([
+    supabase
+      .from("habits")
+      .select("*")
+      .eq("id", habitId)
+      .eq("user_id", userId)
+      .maybeSingle(),
+    supabase
+      .from("habit_logs")
+      .select("*")
+      .eq("habit_id", habitId)
+      .eq("user_id", userId),
+  ]);
+  if (!habitRow) return null;
+  return computeHabitStats(
+    [mapHabitRow(habitRow)],
+    (logRows ?? []).map((l) => mapHabitLogRow(l))
+  )[0];
 }
 
 export async function toggleHabitForDate(
@@ -3753,32 +3891,38 @@ export async function toggleHabitForDate(
 ): Promise<{ completed: boolean; habit: HabitWithStats | null }> {
   if (isLocalMode(userId)) {
     const res = await updateLocalStore((store) => {
+      const targetHabit = store.habits.find((h) => h.id === habitId);
+      const targetVal = targetHabit?.goalType === "quant" ? (targetHabit.targetValue ?? 1) : 1;
       const idx = store.habitLogs.findIndex(
         (l) => l.habitId === habitId && l.completedDate === dateKey
       );
-      let completed = false;
+      const alreadyDone = idx >= 0 && (store.habitLogs[idx].status ?? "done") === "done";
       const shouldComplete =
-        desiredCompleted !== undefined ? desiredCompleted : idx < 0;
+        desiredCompleted !== undefined ? desiredCompleted : !alreadyDone;
 
       if (!shouldComplete && idx >= 0) {
         store.habitLogs.splice(idx, 1);
-      } else if (shouldComplete && idx < 0) {
-        store.habitLogs.push({
-          id: crypto.randomUUID(),
-          userId,
-          habitId,
-          completedDate: dateKey,
-          createdAt: new Date().toISOString(),
-        });
-        completed = true;
-      } else {
-        completed = shouldComplete;
+      } else if (shouldComplete) {
+        if (idx >= 0) {
+          store.habitLogs[idx].status = "done";
+          store.habitLogs[idx].progressValue = targetVal;
+        } else {
+          store.habitLogs.push({
+            id: crypto.randomUUID(),
+            userId,
+            habitId,
+            completedDate: dateKey,
+            progressValue: targetVal,
+            status: "done",
+            createdAt: new Date().toISOString(),
+          });
+        }
       }
       const habit =
         computeHabitStats(store.habits, store.habitLogs).find(
           (h) => h.id === habitId
         ) ?? null;
-      return { completed, habit };
+      return { completed: shouldComplete, habit };
     });
     await syncHabitLogReward(
       userId,
@@ -3793,24 +3937,30 @@ export async function toggleHabitForDate(
   const supabase = await getDb();
   const { data: habitMeta } = await supabase
     .from("habits")
-    .select("name")
+    .select("name, goal_type, target_value")
     .eq("id", habitId)
     .eq("user_id", userId)
     .maybeSingle();
   const habitTitle = habitMeta?.name ?? "Hábito";
+  const targetVal =
+    habitMeta?.goal_type === "quant"
+      ? Math.max(0.01, Number(habitMeta.target_value ?? 1))
+      : 1;
 
-  // Caminho rápido (1 única ida ao banco quando o cliente já informa o estado desejado)
   if (desiredCompleted === true) {
     await supabase.from("habit_logs").upsert(
       {
         user_id: userId,
         habit_id: habitId,
         completed_date: dateKey,
+        progress_value: targetVal,
+        status: "done",
       },
       { onConflict: "habit_id,completed_date" }
     );
     await syncHabitLogReward(userId, habitId, habitTitle, dateKey, true);
-    return { completed: true, habit: null };
+    const habit = await fetchSingleHabitWithStats(userId, habitId);
+    return { completed: true, habit };
   }
 
   if (desiredCompleted === false) {
@@ -3821,146 +3971,402 @@ export async function toggleHabitForDate(
       .eq("habit_id", habitId)
       .eq("completed_date", dateKey);
     await syncHabitLogReward(userId, habitId, habitTitle, dateKey, false);
-    return { completed: false, habit: null };
+    const habit = await fetchSingleHabitWithStats(userId, habitId);
+    return { completed: false, habit };
   }
 
   const { data: existing } = await supabase
     .from("habit_logs")
-    .select("id")
+    .select("id, status")
     .eq("user_id", userId)
     .eq("habit_id", habitId)
     .eq("completed_date", dateKey)
     .maybeSingle();
 
   let completed = false;
-  if (existing) {
+  if (existing && (existing.status ?? "done") === "done") {
     await supabase.from("habit_logs").delete().eq("id", existing.id);
   } else {
-    await supabase.from("habit_logs").insert({
-      user_id: userId,
-      habit_id: habitId,
-      completed_date: dateKey,
-    });
+    await supabase.from("habit_logs").upsert(
+      {
+        user_id: userId,
+        habit_id: habitId,
+        completed_date: dateKey,
+        progress_value: targetVal,
+        status: "done",
+      },
+      { onConflict: "habit_id,completed_date" }
+    );
     completed = true;
   }
 
   await syncHabitLogReward(userId, habitId, habitTitle, dateKey, completed);
-  return { completed, habit: null };
+  const habit = await fetchSingleHabitWithStats(userId, habitId);
+  return { completed, habit };
+}
+
+export async function setHabitProgressForDate(
+  userId: string,
+  habitId: string,
+  input: {
+    dateKey?: string;
+    mode: "add" | "set";
+    amount: number;
+    unit?: string;
+  }
+): Promise<{
+  completed: boolean;
+  progressValue: number;
+  status: "pending" | "partial" | "done" | "excused";
+  convertedAmount: number;
+  habit: HabitWithStats | null;
+}> {
+  const dateKey = input.dateKey || todayDateKey();
+
+  if (isLocalMode(userId)) {
+    const res = await updateLocalStore((store) => {
+      const targetHabit = store.habits.find((h) => h.id === habitId);
+      if (!targetHabit) {
+        return {
+          completed: false,
+          progressValue: 0,
+          status: "pending" as const,
+          convertedAmount: 0,
+          habitName: "Hábito",
+          habit: null as HabitWithStats | null,
+        };
+      }
+      const baseUnit = normalizeUnitAlias(targetHabit.unit ?? "");
+      const targetValue = Math.max(0.01, Number(targetHabit.targetValue ?? 1));
+      const converted = convertHabitUnit(input.amount, input.unit || baseUnit, baseUnit);
+      const idx = store.habitLogs.findIndex(
+        (l) => l.habitId === habitId && l.completedDate === dateKey
+      );
+      const currentVal = idx >= 0 ? Number(store.habitLogs[idx].progressValue ?? 0) : 0;
+      const nextValue = Number(
+        Math.max(0, input.mode === "add" ? currentVal + converted : converted).toFixed(2)
+      );
+      const nextStatus = resolveLogStatusForQuant(nextValue, targetValue);
+
+      if (!nextStatus) {
+        if (idx >= 0) store.habitLogs.splice(idx, 1);
+      } else if (idx >= 0) {
+        store.habitLogs[idx].progressValue = nextValue;
+        store.habitLogs[idx].status = nextStatus;
+      } else {
+        store.habitLogs.push({
+          id: crypto.randomUUID(),
+          userId,
+          habitId,
+          completedDate: dateKey,
+          progressValue: nextValue,
+          status: nextStatus,
+          createdAt: new Date().toISOString(),
+        });
+      }
+
+      const habit =
+        computeHabitStats(store.habits, store.habitLogs).find(
+          (h) => h.id === habitId
+        ) ?? null;
+      return {
+        completed: nextStatus === "done",
+        progressValue: nextValue,
+        status: nextStatus ?? ("pending" as const),
+        convertedAmount: converted,
+        habitName: targetHabit.name,
+        habit,
+      };
+    });
+    await syncHabitLogReward(
+      userId,
+      habitId,
+      res.habitName,
+      dateKey,
+      res.completed
+    );
+    return {
+      completed: res.completed,
+      progressValue: res.progressValue,
+      status: res.status,
+      convertedAmount: res.convertedAmount,
+      habit: res.habit,
+    };
+  }
+
+  const supabase = await getDb();
+  const [{ data: habitRow }, { data: existingLog }] = await Promise.all([
+    supabase
+      .from("habits")
+      .select("*")
+      .eq("id", habitId)
+      .eq("user_id", userId)
+      .maybeSingle(),
+    supabase
+      .from("habit_logs")
+      .select("*")
+      .eq("habit_id", habitId)
+      .eq("user_id", userId)
+      .eq("completed_date", dateKey)
+      .maybeSingle(),
+  ]);
+  if (!habitRow) {
+    return {
+      completed: false,
+      progressValue: 0,
+      status: "pending",
+      convertedAmount: 0,
+      habit: null,
+    };
+  }
+
+  const baseUnit = normalizeUnitAlias(habitRow.unit ?? "");
+  const targetValue = Math.max(0.01, Number(habitRow.target_value ?? 1));
+  const converted = convertHabitUnit(input.amount, input.unit || baseUnit, baseUnit);
+  const currentVal = existingLog ? Number(existingLog.progress_value ?? 0) : 0;
+  const nextValue = Number(
+    Math.max(0, input.mode === "add" ? currentVal + converted : converted).toFixed(2)
+  );
+  const nextStatus = resolveLogStatusForQuant(nextValue, targetValue);
+
+  if (!nextStatus) {
+    if (existingLog) {
+      await supabase.from("habit_logs").delete().eq("id", existingLog.id);
+    }
+  } else {
+    await supabase.from("habit_logs").upsert(
+      {
+        user_id: userId,
+        habit_id: habitId,
+        completed_date: dateKey,
+        progress_value: nextValue,
+        status: nextStatus,
+      },
+      { onConflict: "habit_id,completed_date" }
+    );
+  }
+
+  await syncHabitLogReward(
+    userId,
+    habitId,
+    habitRow.name,
+    dateKey,
+    nextStatus === "done"
+  );
+  const habit = await fetchSingleHabitWithStats(userId, habitId);
+  return {
+    completed: nextStatus === "done",
+    progressValue: nextValue,
+    status: nextStatus ?? "pending",
+    convertedAmount: converted,
+    habit,
+  };
+}
+
+export async function setHabitExcuseForDate(
+  userId: string,
+  habitId: string,
+  dateKey = todayDateKey(),
+  desiredExcused?: boolean
+): Promise<{ excused: boolean; habit: HabitWithStats | null }> {
+  if (isLocalMode(userId)) {
+    const res = await updateLocalStore((store) => {
+      const targetHabit = store.habits.find((h) => h.id === habitId);
+      const targetVal =
+        targetHabit?.goalType === "quant"
+          ? Math.max(0.01, Number(targetHabit.targetValue ?? 1))
+          : 1;
+      const idx = store.habitLogs.findIndex(
+        (l) => l.habitId === habitId && l.completedDate === dateKey
+      );
+      const isCurrentlyExcused =
+        idx >= 0 && store.habitLogs[idx].status === "excused";
+      const nextExcused =
+        desiredExcused !== undefined ? desiredExcused : !isCurrentlyExcused;
+      let isNowDone = false;
+
+      if (nextExcused) {
+        if (idx >= 0) {
+          store.habitLogs[idx].status = "excused";
+        } else {
+          store.habitLogs.push({
+            id: crypto.randomUUID(),
+            userId,
+            habitId,
+            completedDate: dateKey,
+            progressValue: 0,
+            status: "excused",
+            createdAt: new Date().toISOString(),
+          });
+        }
+      } else if (idx >= 0) {
+        const val = Number(store.habitLogs[idx].progressValue ?? 0);
+        if (targetHabit?.goalType === "quant" && val > 0) {
+          const restored = resolveLogStatusForQuant(val, targetVal);
+          if (restored) {
+            store.habitLogs[idx].status = restored;
+            isNowDone = restored === "done";
+          } else {
+            store.habitLogs.splice(idx, 1);
+          }
+        } else {
+          store.habitLogs.splice(idx, 1);
+        }
+      }
+
+      const habit =
+        computeHabitStats(store.habits, store.habitLogs).find(
+          (h) => h.id === habitId
+        ) ?? null;
+      return {
+        excused: nextExcused,
+        isNowDone,
+        habitName: targetHabit?.name ?? "Hábito",
+        habit,
+      };
+    });
+    await syncHabitLogReward(
+      userId,
+      habitId,
+      res.habitName,
+      dateKey,
+      res.isNowDone
+    );
+    return { excused: res.excused, habit: res.habit };
+  }
+
+  const supabase = await getDb();
+  const [{ data: habitRow }, { data: existingLog }] = await Promise.all([
+    supabase
+      .from("habits")
+      .select("name, goal_type, target_value")
+      .eq("id", habitId)
+      .eq("user_id", userId)
+      .maybeSingle(),
+    supabase
+      .from("habit_logs")
+      .select("*")
+      .eq("habit_id", habitId)
+      .eq("user_id", userId)
+      .eq("completed_date", dateKey)
+      .maybeSingle(),
+  ]);
+  const habitTitle = habitRow?.name ?? "Hábito";
+  const targetVal =
+    habitRow?.goal_type === "quant"
+      ? Math.max(0.01, Number(habitRow.target_value ?? 1))
+      : 1;
+  const isCurrentlyExcused = existingLog?.status === "excused";
+  const nextExcused =
+    desiredExcused !== undefined ? desiredExcused : !isCurrentlyExcused;
+  let isNowDone = false;
+
+  if (nextExcused) {
+    await supabase.from("habit_logs").upsert(
+      {
+        user_id: userId,
+        habit_id: habitId,
+        completed_date: dateKey,
+        progress_value: existingLog ? Number(existingLog.progress_value ?? 0) : 0,
+        status: "excused",
+      },
+      { onConflict: "habit_id,completed_date" }
+    );
+  } else if (existingLog) {
+    const val = Number(existingLog.progress_value ?? 0);
+    if (habitRow?.goal_type === "quant" && val > 0) {
+      const restored = resolveLogStatusForQuant(val, targetVal);
+      if (restored) {
+        await supabase
+          .from("habit_logs")
+          .update({ status: restored })
+          .eq("id", existingLog.id);
+        isNowDone = restored === "done";
+      } else {
+        await supabase.from("habit_logs").delete().eq("id", existingLog.id);
+      }
+    } else {
+      await supabase.from("habit_logs").delete().eq("id", existingLog.id);
+    }
+  }
+
+  await syncHabitLogReward(userId, habitId, habitTitle, dateKey, isNowDone);
+  const habit = await fetchSingleHabitWithStats(userId, habitId);
+  return { excused: nextExcused, habit };
 }
 
 export async function logHabitByName(
   userId: string,
   habitName: string,
-  dateKey = todayDateKey()
+  dateKey = todayDateKey(),
+  options?: {
+    amount?: number;
+    unit?: string;
+    mode?: "add" | "set";
+    excused?: boolean;
+  }
 ): Promise<{ habit: HabitWithStats; created: boolean }> {
+  const q = habitName.trim().toLowerCase();
+  let matchedHabit: Habit | null = null;
+  let created = false;
+
   if (isLocalMode(userId)) {
-    const res = await updateLocalStore((store) => {
-      const q = habitName.toLowerCase();
-      let habit = store.habits.find((h) => h.name.toLowerCase().includes(q));
-      let created = false;
-      if (!habit) {
-        habit = {
-          id: crypto.randomUUID(),
-          userId,
-          name: habitName,
-          icon: "sparkles",
-          color: "emerald",
-          frequency: "daily",
-          createdAt: new Date().toISOString(),
-        };
-        store.habits.push(habit);
-        created = true;
-      }
-      const already = store.habitLogs.some(
-        (l) => l.habitId === habit.id && l.completedDate === dateKey
-      );
-      if (!already) {
-        store.habitLogs.push({
-          id: crypto.randomUUID(),
-          userId,
-          habitId: habit.id,
-          completedDate: dateKey,
-          createdAt: new Date().toISOString(),
-        });
-      }
-      const stats = computeHabitStats([habit], store.habitLogs)[0];
-      return { habit: stats, created };
-    });
-    await syncHabitLogReward(
-      userId,
-      res.habit.id,
-      res.habit.name,
-      dateKey,
-      true
-    );
-    return res;
+    const store = readLocalStore();
+    matchedHabit =
+      store.habits.find(
+        (h) =>
+          h.name.toLowerCase().includes(q) || q.includes(h.name.toLowerCase())
+      ) ?? null;
+  } else {
+    const supabase = await getDb();
+    const { data: allHabits } = await supabase
+      .from("habits")
+      .select("*")
+      .eq("user_id", userId);
+    const list = (allHabits ?? []).map((r) => mapHabitRow(r));
+    matchedHabit =
+      list.find(
+        (h) =>
+          h.name.toLowerCase().includes(q) || q.includes(h.name.toLowerCase())
+      ) ?? null;
   }
 
-  const supabase = await getDb();
-  const { data: found } = await supabase
-    .from("habits")
-    .select("*")
-    .eq("user_id", userId)
-    .ilike("name", `%${habitName}%`)
-    .limit(1);
-
-  let created = false;
-  let habitRow = found?.[0];
-  if (!habitRow) {
-    const newHabit = await createHabit(userId, { name: habitName });
-    habitRow = {
-      id: newHabit.id,
-      user_id: newHabit.userId,
-      name: newHabit.name,
-      icon: newHabit.icon,
-      color: newHabit.color,
-      frequency: newHabit.frequency,
-      created_at: newHabit.createdAt,
-    };
+  if (!matchedHabit) {
+    const hasQuant =
+      typeof options?.amount === "number" && options.amount > 0;
+    const normUnit = normalizeUnitAlias(options?.unit ?? "");
+    matchedHabit = await createHabit(userId, {
+      name: habitName.trim(),
+      goalType: hasQuant ? "quant" : "check",
+      unit: hasQuant ? normUnit || "un" : "",
+      targetValue: hasQuant ? Math.max(options!.amount!, 1) : 1,
+      stepValue: hasQuant ? Math.max(options!.amount!, 1) : 1,
+    });
     created = true;
   }
 
-  const { data: existingLog } = await supabase
-    .from("habit_logs")
-    .select("id")
-    .eq("habit_id", habitRow.id)
-    .eq("completed_date", dateKey)
-    .maybeSingle();
-  if (!existingLog) {
-    await supabase.from("habit_logs").insert({
-      user_id: userId,
-      habit_id: habitRow.id,
-      completed_date: dateKey,
-    });
+  if (options?.excused) {
+    const res = await setHabitExcuseForDate(userId, matchedHabit.id, dateKey, true);
+    if (res.habit) return { habit: res.habit, created };
   }
-  await syncHabitLogReward(userId, habitRow.id, habitRow.name, dateKey, true);
 
-  const { data: logsRows } = await supabase
-    .from("habit_logs")
-    .select("*")
-    .eq("habit_id", habitRow.id);
-  const stats = computeHabitStats(
-    [
-      {
-        id: habitRow.id,
-        userId: habitRow.user_id,
-        name: habitRow.name,
-        icon: habitRow.icon,
-        color: habitRow.color,
-        frequency: habitRow.frequency,
-        createdAt: habitRow.created_at,
-      },
-    ],
-    (logsRows ?? []).map((l) => ({
-      id: l.id,
-      userId: l.user_id,
-      habitId: l.habit_id,
-      completedDate: l.completed_date,
-      createdAt: l.created_at,
-    }))
-  )[0];
+  if (typeof options?.amount === "number" && options.amount >= 0) {
+    const res = await setHabitProgressForDate(userId, matchedHabit.id, {
+      dateKey,
+      mode: options.mode ?? "add",
+      amount: options.amount,
+      unit: options.unit,
+    });
+    if (res.habit) return { habit: res.habit, created };
+  }
 
-  return { habit: stats, created };
+  const toggled = await toggleHabitForDate(userId, matchedHabit.id, dateKey, true);
+  const finalHabit =
+    toggled.habit ?? (await fetchSingleHabitWithStats(userId, matchedHabit.id));
+  if (!finalHabit) {
+    throw new Error("Não foi possível carregar o hábito atualizado.");
+  }
+  return { habit: finalHabit, created };
 }
 
 export async function deleteHabit(userId: string, id: string): Promise<void> {

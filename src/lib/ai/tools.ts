@@ -66,6 +66,11 @@ import {
 import { COSMETICS_CATALOG } from "@/lib/rewards/cosmetics";
 import { formatMonthKeyShort } from "@/lib/finances/card-math";
 import {
+  computeHabitWithStats,
+  formatFrequencyLabel,
+  formatHabitNumber,
+} from "@/lib/habits/habit-math";
+import {
   findRoutineConflicts,
   getDateKeyForDayInCurrentWeek,
   getSaoPauloNowInfo,
@@ -431,13 +436,49 @@ const TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: "create_habit",
-    description: "Cria um novo hábito diário ou semanal.",
+    description:
+      "Cria um novo hábito de check simples (Sim/Não) ou meta quantitativa (ex.: beber 2500 ml de água, estudar 90 min, ler 20 págs), com frequência diária, dias da semana ou X vezes por semana.",
     parameters: {
       type: "object",
       properties: {
-        name: { type: "string" },
+        name: { type: "string", description: "Nome do hábito." },
         frequency: { type: "string", enum: ["daily", "weekly"] },
-        color: { type: "string", enum: ["emerald", "sky", "violet", "amber", "rose"] },
+        frequency_type: {
+          type: "string",
+          enum: ["daily", "days", "weekly"],
+          description: "'daily' (diário), 'days' (dias específicos da semana) ou 'weekly' (X vezes/semana).",
+        },
+        frequency_days: {
+          type: "array",
+          items: { type: "number" },
+          description: "Dias da semana (0=Dom a 6=Sáb) quando frequency_type='days'.",
+        },
+        weekly_target: {
+          type: "number",
+          description: "Meta semanal (1 a 6) quando frequency_type='weekly'.",
+        },
+        goal_type: {
+          type: "string",
+          enum: ["check", "quant"],
+          description: "'check' para Sim/Não (padrão) ou 'quant' para meta quantitativa.",
+        },
+        unit: {
+          type: "string",
+          description: "Unidade da meta quantitativa (ex.: 'ml', 'L', 'min', 'h', 'págs' ou personalizada).",
+        },
+        target_value: {
+          type: "number",
+          description: "Meta diária numérica quando goal_type='quant' (aceita decimais como 2.5).",
+        },
+        step_value: {
+          type: "number",
+          description: "Atalho de incremento quando goal_type='quant' (ex.: 250, 0.5, 15, 5).",
+        },
+        color: { type: "string", description: "Cor do hábito (hex ou nome, opcional)." },
+        show_on_now: {
+          type: "boolean",
+          description: "Exibir no check-in rápido da aba Agora (padrão true).",
+        },
       },
       required: ["name"],
     },
@@ -445,13 +486,30 @@ const TOOL_SPECS: ToolSpec[] = [
   {
     name: "log_habit",
     description:
-      "Marca (ou desmarca) um hábito como concluído hoje (ou data YYYY-MM-DD). Se não existir e completed=true, cria automaticamente.",
+      "Registra conclusão, progresso quantitativo (ex.: 'bebi 500ml de água', 'estudei 1h', 'li 15 páginas' com conversão automática entre ml/L e min/h) ou dia de folga justificada (excused=true) para um hábito hoje ou em uma data YYYY-MM-DD.",
     parameters: {
       type: "object",
       properties: {
-        habit_name: { type: "string" },
+        habit_name: { type: "string", description: "Nome ou trecho do nome do hábito." },
         date: { type: "string", description: "YYYY-MM-DD (opcional, padrão hoje)." },
         completed: { type: "boolean", description: "true para marcar feito (padrão), false para desmarcar." },
+        amount: {
+          type: "number",
+          description: "Quantidade para hábitos quantitativos (ex.: 500 para 500ml, 1 para 1h). Quando informado, soma ou define o progresso do dia.",
+        },
+        unit: {
+          type: "string",
+          description: "Unidade informada pelo usuário (ex.: 'ml', 'L', 'min', 'h', 'págs'). Convertida automaticamente para a unidade do hábito.",
+        },
+        mode: {
+          type: "string",
+          enum: ["add", "set"],
+          description: "'add' para somar ao progresso do dia (padrão) ou 'set' para definir o valor exato.",
+        },
+        excused: {
+          type: "boolean",
+          description: "true para registrar dia de folga justificada (preserva streak sem contar falta).",
+        },
       },
       required: ["habit_name"],
     },
@@ -1189,13 +1247,25 @@ const reminderSchema = z.object({
 const createHabitSchema = z.object({
   name: z.string().min(1),
   frequency: z.enum(["daily", "weekly"]).default("daily"),
-  color: z.string().default("emerald"),
+  frequency_type: z.enum(["daily", "days", "weekly"]).optional(),
+  frequency_days: z.array(z.coerce.number().int().min(0).max(6)).optional(),
+  weekly_target: z.coerce.number().int().min(1).max(6).optional(),
+  goal_type: z.enum(["check", "quant"]).default("check"),
+  unit: z.string().optional(),
+  target_value: z.coerce.number().positive().optional(),
+  step_value: z.coerce.number().positive().optional(),
+  color: z.string().default("#E2A068"),
+  show_on_now: z.boolean().default(true),
 });
 
 const logHabitSchema = z.object({
   habit_name: z.string().min(1),
   date: z.string().optional(),
   completed: z.boolean().default(true),
+  amount: z.coerce.number().nonnegative().optional(),
+  unit: z.string().optional(),
+  mode: z.enum(["add", "set"]).default("add"),
+  excused: z.boolean().optional(),
 });
 
 const logMealSchema = z.object({
@@ -2298,22 +2368,33 @@ export async function executeTool(
       const habit = await createHabit(userId, {
         name: parsed.name,
         frequency: parsed.frequency,
+        frequencyType: parsed.frequency_type ?? parsed.frequency,
+        frequencyDays: parsed.frequency_days,
+        weeklyTarget: parsed.weekly_target,
+        goalType: parsed.goal_type,
+        unit: parsed.unit,
+        targetValue: parsed.target_value,
+        stepValue: parsed.step_value,
         color: parsed.color,
+        showOnNow: parsed.show_on_now,
       });
-      overview.habits.push({
-        ...habit,
-        streak: 0,
-        completedToday: false,
-        completedDates: [],
+      const todayKey = new Date().toLocaleDateString("en-CA", {
+        timeZone: "America/Sao_Paulo",
       });
+      const habitStats = computeHabitWithStats(habit, [], todayKey);
+      overview.habits.push(habitStats);
+      const quantSubtitle =
+        habitStats.goalType === "quant"
+          ? ` • Meta: ${formatHabitNumber(habitStats.targetValue)} ${habitStats.unit}`
+          : "";
       return {
-        result: { ok: true, habit },
+        result: { ok: true, habit: habitStats },
         actionCard: {
           id: crypto.randomUUID(),
           toolName: name,
           module: "habits",
           title: `Novo hábito: ${habit.name}`,
-          subtitle: habit.frequency === "daily" ? "Diário" : "Semanal",
+          subtitle: `${formatFrequencyLabel(habitStats)}${quantSubtitle}`,
           badge: "Criado",
           entityType: "habit",
           entityId: habit.id,
@@ -2323,11 +2404,12 @@ export async function executeTool(
 
     case "log_habit": {
       const parsed = logHabitSchema.parse(rawArgs);
-      if (!parsed.completed) {
+      if (!parsed.completed && !parsed.excused && parsed.amount === undefined) {
         const overview = await loadOverview();
         const q = parsed.habit_name.trim().toLowerCase();
-        const found = overview.habits.find((h) =>
-          h.name.toLowerCase().includes(q)
+        const found = overview.habits.find(
+          (h) =>
+            h.name.toLowerCase().includes(q) || q.includes(h.name.toLowerCase())
         );
         if (!found) {
           return {
@@ -2353,8 +2435,51 @@ export async function executeTool(
       const { habit } = await logHabitByName(
         userId,
         parsed.habit_name,
-        parsed.date
+        parsed.date,
+        {
+          amount: parsed.amount,
+          unit: parsed.unit,
+          mode: parsed.mode,
+          excused: parsed.excused,
+        }
       );
+
+      if (parsed.excused) {
+        return {
+          result: { ok: true, habit, excused: true },
+          actionCard: {
+            id: crypto.randomUUID(),
+            toolName: name,
+            module: "habits",
+            title: `Folga justificada: ${habit.name}`,
+            subtitle: `Streak preservado em ${habit.streak} ${habit.streak === 1 ? "dia" : "dias"}`,
+            badge: "Folga",
+            entityType: "habit_log",
+            entityId: habit.id,
+          },
+        };
+      }
+
+      if (habit.goalType === "quant") {
+        const pct = Math.min(
+          100,
+          Math.round((habit.todayProgress / Math.max(0.01, habit.targetValue)) * 100)
+        );
+        return {
+          result: { ok: true, habit },
+          actionCard: {
+            id: crypto.randomUUID(),
+            toolName: name,
+            module: "habits",
+            title: `${habit.completedToday ? "Meta atingida" : "Progresso"}: ${habit.name}`,
+            subtitle: `${formatHabitNumber(habit.todayProgress)} / ${formatHabitNumber(habit.targetValue)} ${habit.unit} (${pct}%) • Streak: ${habit.streak}d`,
+            badge: `${pct}%`,
+            entityType: "habit_log",
+            entityId: habit.id,
+          },
+        };
+      }
+
       return {
         result: { ok: true, habit },
         actionCard: {
@@ -2363,7 +2488,7 @@ export async function executeTool(
           module: "habits",
           title: `Hábito feito: ${habit.name}`,
           subtitle: `Sequência atual: ${habit.streak} ${habit.streak === 1 ? "dia" : "dias"}`,
-          badge: `${habit.streak}d 🔥`,
+          badge: `${habit.streak}d`,
           entityType: "habit_log",
           entityId: habit.id,
         },

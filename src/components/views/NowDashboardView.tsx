@@ -21,6 +21,7 @@ import {
   RefreshCw,
   Repeat,
   Send,
+  Shield,
   SlidersHorizontal,
   Sparkles,
   Square,
@@ -36,6 +37,7 @@ import { EditorModal } from "@/components/ui/EditorModal";
 import { FOCUS_MODULE_BY_ID, FOCUS_MODULES_META } from "@/lib/focus-modules";
 import { isRewardReadyToRedeem } from "@/lib/rewards/engine";
 import { computeGoalPace, formatDeadlineBR } from "@/lib/finances/goal-pace";
+import { formatHabitNumber, resolveHabitColorHex } from "@/lib/habits/habit-math";
 import type { FocusModule } from "@/types/domain";
 
 const FIRST_STEPS_DISMISSED_KEY = "ciro_first_steps_dismissed_v1";
@@ -65,6 +67,7 @@ export function NowDashboardView() {
     openFinancesTab,
     setVoiceOpen,
     toggleHabitOptimistic,
+    updateHabitProgressOptimistic,
     toggleReminderOptimistic,
     setTaskStatusOptimistic,
     toggleBillPaymentOptimistic,
@@ -315,9 +318,16 @@ export function NowDashboardView() {
   // Hábitos
   const habitStats = useMemo(() => {
     const habits = data?.habits ?? [];
+    const quickHabits = habits.filter((h) => h.showOnNow !== false);
     const doneToday = habits.filter((h) => h.completedToday).length;
     const bestStreak = habits.reduce((max, h) => Math.max(max, h.streak), 0);
-    return { habits, doneToday, total: habits.length, bestStreak };
+    return {
+      habits,
+      quickHabits,
+      doneToday,
+      total: habits.length,
+      bestStreak,
+    };
   }, [data?.habits]);
 
   // Tarefas
@@ -1353,56 +1363,163 @@ export function NowDashboardView() {
                 </button>
               </div>
 
-              {habitStats.habits.length === 0 ? (
+              {habitStats.quickHabits.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] p-4 text-xs text-[var(--ink-secondary)]">
-                  <p>Nenhum hábito cadastrado ainda.</p>
+                  <p>
+                    {habitStats.habits.length === 0
+                      ? "Nenhum hábito cadastrado ainda."
+                      : "Nenhum hábito marcado para aparecer no check-in rápido."}
+                  </p>
                   <button
                     type="button"
                     onClick={() => setActiveTab("habits")}
                     className="mt-2 font-semibold text-[var(--accent)] hover:underline"
                   >
-                    Criar primeiro hábito
+                    {habitStats.habits.length === 0
+                      ? "Criar primeiro hábito"
+                      : "Gerenciar hábitos"}
                   </button>
                 </div>
               ) : (
                 <div className="space-y-2">
-                  {habitStats.habits.slice(0, 5).map((h) => (
-                    <button
-                      key={h.id}
-                      type="button"
-                      onClick={() => void toggleHabitOptimistic(h.id)}
-                      className={`flex min-h-[44px] w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition ${
-                        h.completedToday
-                          ? "border-[var(--sage-border)] bg-[var(--sage-bg)]"
-                          : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]"
-                      }`}
-                    >
-                      <span className="flex min-w-0 items-center gap-3 text-xs">
-                        <span
-                          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
+                  {habitStats.quickHabits.slice(0, 6).map((h) => {
+                    const isExcused = h.todayStatus === "excused";
+                    const isQuant = h.goalType === "quant";
+                    const pct = isQuant
+                      ? Math.min(
+                          100,
+                          Math.round(
+                            (h.todayProgress / Math.max(0.01, h.targetValue)) *
+                              100
+                          )
+                        )
+                      : h.completedToday
+                        ? 100
+                        : 0;
+
+                    if (isQuant) {
+                      return (
+                        <div
+                          key={h.id}
+                          className={`w-full min-w-0 overflow-hidden rounded-xl border px-3.5 py-2.5 transition ${
                             h.completedToday
-                              ? "border-[var(--sage-ink)] bg-[var(--sage-ink)] text-[var(--bg-surface)]"
-                              : "border-[var(--border-strong)] bg-[var(--bg-surface)] text-transparent"
+                              ? "border-[var(--sage-border)] bg-[var(--sage-bg)]"
+                              : isExcused
+                                ? "border-[var(--mist-border)] bg-[var(--mist-bg)]/50"
+                                : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]"
                           }`}
                         >
-                          <Check aria-hidden={true} className="h-3.5 w-3.5" />
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span
+                                className="h-2 w-2 shrink-0 rounded-full"
+                                style={{
+                                  backgroundColor: resolveHabitColorHex(h.color),
+                                }}
+                              />
+                              <span
+                                className={`truncate font-medium ${
+                                  h.completedToday
+                                    ? "text-[var(--sage-ink)]"
+                                    : "text-[var(--ink-primary)]"
+                                }`}
+                              >
+                                {h.name}
+                              </span>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void updateHabitProgressOptimistic(h.id, {
+                                    mode: "add",
+                                    amount: h.stepValue,
+                                    unit: h.unit,
+                                  })
+                                }
+                                className="rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2 py-1 text-[11px] font-semibold tabular-nums text-[var(--accent)] transition hover:brightness-105"
+                              >
+                                +{formatHabitNumber(h.stepValue)} {h.unit}
+                              </button>
+                              <span className="inline-flex items-center gap-1 rounded-md bg-[var(--honey-bg)] px-2 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--honey-ink)]">
+                                <Flame aria-hidden={true} className="h-3 w-3" />
+                                <span>{h.streak}d</span>
+                              </span>
+                            </div>
+                          </div>
+                          <div className="mt-2 flex items-center gap-2">
+                            <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--bg-surface)]">
+                              <div
+                                className={`h-full rounded-full transition-all duration-300 ${
+                                  h.completedToday
+                                    ? "bg-[var(--sage-ink)]"
+                                    : isExcused
+                                      ? "bg-[#60A5FA]"
+                                      : "bg-[var(--accent)]"
+                                }`}
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                            <span className="shrink-0 text-[11px] font-medium tabular-nums text-[var(--ink-secondary)]">
+                              {formatHabitNumber(h.todayProgress)} /{" "}
+                              {formatHabitNumber(h.targetValue)} {h.unit}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <button
+                        key={h.id}
+                        type="button"
+                        onClick={() => void toggleHabitOptimistic(h.id)}
+                        className={`flex min-h-[44px] w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition ${
+                          h.completedToday
+                            ? "border-[var(--sage-border)] bg-[var(--sage-bg)]"
+                            : isExcused
+                              ? "border-[var(--mist-border)] bg-[var(--mist-bg)]/50"
+                              : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]"
+                        }`}
+                      >
+                        <span className="flex min-w-0 items-center gap-3 text-xs">
+                          <span
+                            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
+                              h.completedToday
+                                ? "border-[var(--sage-ink)] bg-[var(--sage-ink)] text-[var(--bg-surface)]"
+                                : isExcused
+                                  ? "border-[var(--mist-border)] bg-[var(--mist-bg)] text-[var(--mist-ink)]"
+                                  : "border-[var(--border-strong)] bg-[var(--bg-surface)] text-transparent"
+                            }`}
+                          >
+                            {isExcused ? (
+                              <Shield aria-hidden={true} className="h-3 w-3" />
+                            ) : (
+                              <Check aria-hidden={true} className="h-3.5 w-3.5" />
+                            )}
+                          </span>
+                          <span
+                            className={`truncate ${
+                              h.completedToday
+                                ? "text-[var(--sage-ink)] line-through"
+                                : "font-medium text-[var(--ink-primary)]"
+                            }`}
+                          >
+                            {h.name}
+                          </span>
+                          {isExcused && (
+                            <span className="shrink-0 rounded bg-[var(--mist-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--mist-ink)]">
+                              Folga
+                            </span>
+                          )}
                         </span>
-                        <span
-                          className={`truncate ${
-                            h.completedToday
-                              ? "text-[var(--sage-ink)] line-through"
-                              : "font-medium text-[var(--ink-primary)]"
-                          }`}
-                        >
-                          {h.name}
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[var(--honey-bg)] px-2 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--honey-ink)]">
+                          <Flame aria-hidden={true} className="h-3 w-3" />
+                          <span>{h.streak}d</span>
                         </span>
-                      </span>
-                      <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[var(--honey-bg)] px-2 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--honey-ink)]">
-                        <Flame aria-hidden={true} className="h-3 w-3" />
-                        <span>{h.streak}d</span>
-                      </span>
-                    </button>
-                  ))}
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </section>

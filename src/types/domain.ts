@@ -232,6 +232,10 @@ export interface CardInvoiceItem {
   createdAt: string;
 }
 
+export type HabitFrequencyType = "daily" | "days" | "weekly";
+export type HabitGoalType = "check" | "quant";
+export type HabitLogStatus = "done" | "partial" | "excused";
+
 export interface Habit {
   id: string;
   userId: string;
@@ -239,6 +243,14 @@ export interface Habit {
   icon: string;
   color: string;
   frequency: "daily" | "weekly";
+  frequencyType?: HabitFrequencyType;
+  frequencyDays?: number[]; // 0=Dom .. 6=Sab
+  weeklyTarget?: number; // 1..6
+  goalType?: HabitGoalType;
+  targetValue?: number;
+  stepValue?: number;
+  unit?: string;
+  showOnNow?: boolean;
   createdAt: string;
 }
 
@@ -247,13 +259,35 @@ export interface HabitLog {
   userId: string;
   habitId: string;
   completedDate: string; // YYYY-MM-DD
+  progressValue?: number;
+  status?: HabitLogStatus;
   createdAt: string;
 }
 
+export interface HabitDailyLog {
+  status: HabitLogStatus;
+  value: number;
+}
+
 export interface HabitWithStats extends Habit {
+  frequencyType: HabitFrequencyType;
+  frequencyDays: number[];
+  weeklyTarget: number;
+  goalType: HabitGoalType;
+  targetValue: number;
+  stepValue: number;
+  unit: string;
+  showOnNow: boolean;
   streak: number;
+  bestStreak: number;
   completedToday: boolean;
+  todayProgress: number;
+  todayStatus: "pending" | "partial" | "done" | "excused";
   completedDates: string[];
+  excusedDates: string[];
+  dailyLogs: Record<string, HabitDailyLog>;
+  adherence30dPct: number;
+  excusedThisMonthCount: number;
 }
 
 export interface TaskItem extends RecurrenceFields {

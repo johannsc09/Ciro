@@ -52,6 +52,11 @@ import {
   pointsForResolutionNode,
   REWARD_POINTS,
 } from "@/lib/rewards/engine";
+import {
+  computeHabitWithStats,
+  convertHabitUnit,
+  resolveLogStatusForQuant,
+} from "@/lib/habits/habit-math";
 import type { PendingChatContext } from "@/components/chat/AiThinkingBar";
 
 export interface UndoToastItem {
@@ -161,6 +166,14 @@ interface TonyContextValue {
   clearChat: () => Promise<void>;
   undoActionCard: (card: ToolActionCard) => Promise<void>;
   toggleHabitOptimistic: (habitId: string, dateKey?: string) => Promise<void>;
+  updateHabitProgressOptimistic: (
+    habitId: string,
+    input: { mode: "add" | "set"; amount: number; unit?: string; dateKey?: string }
+  ) => Promise<{ ok: boolean; convertedAmount?: number; nextValue?: number; completed?: boolean }>;
+  toggleHabitExcuseOptimistic: (
+    habitId: string,
+    dateKey?: string
+  ) => Promise<{ ok: boolean; excused?: boolean }>;
   toggleReminderOptimistic: (reminderId: string, completed: boolean) => Promise<void>;
   setTaskStatusOptimistic: (
     taskId: string,
@@ -1093,6 +1106,26 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
     await refresh();
   }, [refresh]);
 
+  const rebuildHabitFromDailyLogs = useCallback(
+    (
+      habit: HabitWithStats,
+      nextDailyLogs: Record<string, { status: "done" | "partial" | "excused"; value: number }>,
+      todayKey: string
+    ): HabitWithStats => {
+      const syntheticLogs = Object.entries(nextDailyLogs).map(([dk, entry]) => ({
+        id: `${habit.id}_${dk}`,
+        userId: habit.userId,
+        habitId: habit.id,
+        completedDate: dk,
+        progressValue: entry.value,
+        status: entry.status,
+        createdAt: new Date().toISOString(),
+      }));
+      return computeHabitWithStats(habit, syntheticLogs, todayKey);
+    },
+    []
+  );
+
   const toggleHabitOptimistic = useCallback(
     async (habitId: string, dateKey?: string) => {
       const todayKey = new Date().toLocaleDateString("en-CA", {
@@ -1102,16 +1135,13 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
       if (isFutureDateKey(targetDate, todayKey)) {
         return;
       }
-      let desiredCompleted = true;
 
-      const shiftKey = (dk: string, delta: number) => {
-        const [y, m, d] = dk.split("-").map(Number);
-        return new Date(Date.UTC(y, m - 1, d + delta)).toISOString().slice(0, 10);
-      };
-
-      const targetHabit = data?.habits.find((h) => h.id === habitId);
-      const alreadyDone = targetHabit?.completedDates.includes(targetDate) ?? false;
-      desiredCompleted = !alreadyDone;
+      const targetHabit = dataRef.current?.habits.find((h) => h.id === habitId);
+      const alreadyDone =
+        (targetHabit?.dailyLogs?.[targetDate]?.status ??
+          (targetHabit?.completedDates.includes(targetDate) ? "done" : undefined)) ===
+        "done";
+      const desiredCompleted = !alreadyDone;
       const eligibleForReward = isHabitLogEligibleForRewards(
         { completedDate: targetDate, createdAt: new Date().toISOString() },
         todayKey
@@ -1122,36 +1152,23 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
           ? REWARD_POINTS.habitCheckin
           : -REWARD_POINTS.habitCheckin;
 
-      const prevSnapshot = data;
+      const prevSnapshot = dataRef.current;
       setData((prev) => {
         if (!prev) return prev;
-        const yesterdayKey = shiftKey(todayKey, -1);
         return {
           ...prev,
           habits: prev.habits.map((h) => {
             if (h.id !== habitId) return h;
-            const hasDate = h.completedDates.includes(targetDate);
-            const nextDates = hasDate
-              ? h.completedDates.filter((d) => d !== targetDate)
-              : [...h.completedDates, targetDate].sort();
-            const set = new Set(nextDates);
-            const completedToday = set.has(todayKey);
-            let streak = 0;
-            let cursor = completedToday
-              ? todayKey
-              : set.has(yesterdayKey)
-                ? yesterdayKey
-                : "";
-            while (cursor && set.has(cursor)) {
-              streak += 1;
-              cursor = shiftKey(cursor, -1);
+            const nextLogs = { ...(h.dailyLogs ?? {}) };
+            if (desiredCompleted) {
+              nextLogs[targetDate] = {
+                status: "done",
+                value: h.goalType === "quant" ? h.targetValue : 1,
+              };
+            } else {
+              delete nextLogs[targetDate];
             }
-            return {
-              ...h,
-              completedDates: nextDates,
-              completedToday,
-              streak,
-            };
+            return rebuildHabitFromDailyLogs(h, nextLogs, todayKey);
           }),
           rewards: prev.rewards
             ? {
@@ -1184,12 +1201,238 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
           body: JSON.stringify({ date: targetDate, completed: desiredCompleted }),
         });
         if (!res.ok) throw new Error("Falha ao salvar hábito");
+        const json = (await res.json()) as { habit?: HabitWithStats | null };
+        if (json.habit) {
+          setData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  habits: prev.habits.map((h) =>
+                    h.id === habitId ? json.habit! : h
+                  ),
+                }
+              : prev
+          );
+        }
         void refreshRewards();
       } catch {
         if (prevSnapshot) setData(prevSnapshot);
       }
     },
-    [data, refreshRewards, showRewardToast]
+    [rebuildHabitFromDailyLogs, refreshRewards, showRewardToast]
+  );
+
+  const updateHabitProgressOptimistic = useCallback(
+    async (
+      habitId: string,
+      input: { mode: "add" | "set"; amount: number; unit?: string; dateKey?: string }
+    ): Promise<{ ok: boolean; convertedAmount?: number; nextValue?: number; completed?: boolean }> => {
+      const todayKey = new Date().toLocaleDateString("en-CA", {
+        timeZone: "America/Sao_Paulo",
+      });
+      const targetDate = input.dateKey || todayKey;
+      if (isFutureDateKey(targetDate, todayKey)) {
+        return { ok: false };
+      }
+
+      const targetHabit = dataRef.current?.habits.find((h) => h.id === habitId);
+      if (!targetHabit) return { ok: false };
+
+      const converted = convertHabitUnit(
+        input.amount,
+        input.unit || targetHabit.unit,
+        targetHabit.unit
+      );
+      const prevEntry = targetHabit.dailyLogs?.[targetDate];
+      const wasDone = prevEntry?.status === "done";
+      const prevVal = prevEntry?.value ?? 0;
+      const nextValue = Number(
+        Math.max(
+          0,
+          input.mode === "add" ? prevVal + converted : converted
+        ).toFixed(2)
+      );
+      const nextStatus = resolveLogStatusForQuant(nextValue, targetHabit.targetValue);
+      const isNowDone = nextStatus === "done";
+
+      const eligibleForReward = isHabitLogEligibleForRewards(
+        { completedDate: targetDate, createdAt: new Date().toISOString() },
+        todayKey
+      );
+      const pointsDelta =
+        !eligibleForReward || wasDone === isNowDone
+          ? 0
+          : isNowDone
+            ? REWARD_POINTS.habitCheckin
+            : -REWARD_POINTS.habitCheckin;
+
+      const prevSnapshot = dataRef.current;
+      setData((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          habits: prev.habits.map((h) => {
+            if (h.id !== habitId) return h;
+            const nextLogs = { ...(h.dailyLogs ?? {}) };
+            if (!nextStatus) {
+              delete nextLogs[targetDate];
+            } else {
+              nextLogs[targetDate] = { status: nextStatus, value: nextValue };
+            }
+            return rebuildHabitFromDailyLogs(h, nextLogs, todayKey);
+          }),
+          rewards: prev.rewards
+            ? {
+                ...prev.rewards,
+                summary: {
+                  ...prev.rewards.summary,
+                  availablePoints: Math.max(
+                    0,
+                    prev.rewards.summary.availablePoints + pointsDelta
+                  ),
+                },
+              }
+            : prev.rewards,
+        };
+      });
+
+      if (isNowDone && !wasDone && eligibleForReward) {
+        showRewardToast({
+          pointsDelta: REWARD_POINTS.habitCheckin,
+          title: targetHabit.name,
+          subtitle: "Meta do hábito atingida.",
+          kind: "points",
+        });
+      }
+
+      try {
+        const res = await fetch(`/api/habits/${habitId}/toggle`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            date: targetDate,
+            action: "progress",
+            mode: input.mode,
+            amount: input.amount,
+            unit: input.unit,
+          }),
+        });
+        if (!res.ok) throw new Error("Falha ao salvar progresso");
+        const json = (await res.json()) as {
+          habit?: HabitWithStats | null;
+          progressValue?: number;
+          completed?: boolean;
+        };
+        if (json.habit) {
+          setData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  habits: prev.habits.map((h) =>
+                    h.id === habitId ? json.habit! : h
+                  ),
+                }
+              : prev
+          );
+        }
+        void refreshRewards();
+        return {
+          ok: true,
+          convertedAmount: converted,
+          nextValue: json.progressValue ?? nextValue,
+          completed: json.completed ?? isNowDone,
+        };
+      } catch {
+        if (prevSnapshot) setData(prevSnapshot);
+        return { ok: false };
+      }
+    },
+    [rebuildHabitFromDailyLogs, refreshRewards, showRewardToast]
+  );
+
+  const toggleHabitExcuseOptimistic = useCallback(
+    async (
+      habitId: string,
+      dateKey?: string
+    ): Promise<{ ok: boolean; excused?: boolean }> => {
+      const todayKey = new Date().toLocaleDateString("en-CA", {
+        timeZone: "America/Sao_Paulo",
+      });
+      const targetDate = dateKey || todayKey;
+      if (isFutureDateKey(targetDate, todayKey)) {
+        return { ok: false };
+      }
+
+      const targetHabit = dataRef.current?.habits.find((h) => h.id === habitId);
+      if (!targetHabit) return { ok: false };
+
+      const prevEntry = targetHabit.dailyLogs?.[targetDate];
+      const wasExcused = prevEntry?.status === "excused";
+      const nextExcused = !wasExcused;
+      const prevSnapshot = dataRef.current;
+
+      setData((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          habits: prev.habits.map((h) => {
+            if (h.id !== habitId) return h;
+            const nextLogs = { ...(h.dailyLogs ?? {}) };
+            if (nextExcused) {
+              nextLogs[targetDate] = {
+                status: "excused",
+                value: prevEntry?.value ?? 0,
+              };
+            } else if (h.goalType === "quant" && (prevEntry?.value ?? 0) > 0) {
+              const restored = resolveLogStatusForQuant(
+                prevEntry!.value,
+                h.targetValue
+              );
+              if (restored) {
+                nextLogs[targetDate] = { status: restored, value: prevEntry!.value };
+              } else {
+                delete nextLogs[targetDate];
+              }
+            } else {
+              delete nextLogs[targetDate];
+            }
+            return rebuildHabitFromDailyLogs(h, nextLogs, todayKey);
+          }),
+        };
+      });
+
+      try {
+        const res = await fetch(`/api/habits/${habitId}/toggle`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            date: targetDate,
+            action: "excuse",
+            excused: nextExcused,
+          }),
+        });
+        if (!res.ok) throw new Error("Falha ao salvar folga");
+        const json = (await res.json()) as { habit?: HabitWithStats | null };
+        if (json.habit) {
+          setData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  habits: prev.habits.map((h) =>
+                    h.id === habitId ? json.habit! : h
+                  ),
+                }
+              : prev
+          );
+        }
+        void refreshRewards();
+        return { ok: true, excused: nextExcused };
+      } catch {
+        if (prevSnapshot) setData(prevSnapshot);
+        return { ok: false };
+      }
+    },
+    [rebuildHabitFromDailyLogs, refreshRewards]
   );
 
   const toggleReminderOptimistic = useCallback(
@@ -2216,6 +2459,14 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
                   icon: h.icon,
                   color: h.color,
                   frequency: h.frequency,
+                  frequencyType: h.frequencyType,
+                  frequencyDays: h.frequencyDays,
+                  weeklyTarget: h.weeklyTarget,
+                  goalType: h.goalType,
+                  targetValue: h.targetValue,
+                  stepValue: h.stepValue,
+                  unit: h.unit,
+                  showOnNow: h.showOnNow,
                 }),
               });
               await refresh();
@@ -2734,6 +2985,8 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
         clearChat,
         undoActionCard,
         toggleHabitOptimistic,
+        updateHabitProgressOptimistic,
+        toggleHabitExcuseOptimistic,
         toggleReminderOptimistic,
         setTaskStatusOptimistic,
         setTaskOccurrenceStatusOptimistic,

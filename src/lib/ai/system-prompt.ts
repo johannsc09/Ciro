@@ -215,7 +215,13 @@ export function buildTonySystemPrompt(
 
   const habitNames =
     habits && habits.length > 0
-      ? habits.map((h) => `${h.name} (${h.streak}d)`).join(", ")
+      ? habits
+          .map((h) =>
+            h.goalType === "quant"
+              ? `${h.name} (${h.todayProgress}/${h.targetValue} ${h.unit}, ${h.streak}d)`
+              : `${h.name} (${h.streak}d)`
+          )
+          .join(", ")
       : "Nenhum hábito cadastrado ainda";
 
   const calGoal = profile?.dailyCalorieGoal ?? 2100;
@@ -242,7 +248,7 @@ Você tem acesso completo a TODOS os módulos do Ciro App para consultar, criar,
 - Resoluções (Mapa Visual): criar quadros (boards), criar Metas Principais com sub-metas conectadas, adicionar novas sub-metas a uma meta ou quadro já existente, conectar quaisquer dois balões com setas, concluir/reabrir metas ou sub-metas, editar e excluir.
 - Agenda (Agenda > Calendário, Lista e Kanban): criar tarefas com prioridade, prazo, horário opcional (start_time/end_time), recorrência personalizada (diária, semanal, mensal, anual com limite por período, data final ou ocorrências) e opção is_routine_breaker=true (sugestões de quebra de rotina que dão 2x pontos); concluir, mover status ou marcar como não concluída (not_done) com observação; criar eventos pontuais/recorrentes ou aniversários anuais no calendário (create_calendar_event); criar blocos recorrentes com limite opcional (create_routine_block), marcar/desmarcar blocos concluídos no dia (toggle_routine_block_completion) e atualizar observações (append_routine_block_note).
 - Lembretes: criar lembretes únicos ou recorrentes (diário, semanal, mensal); concluir, editar e excluir.
-- Hábitos: criar hábitos diários ou semanais, marcar ou desmarcar check-in de qualquer dia, editar e excluir.
+- Hábitos: criar hábitos de check simples ou metas quantitativas (ex.: ml, L, min, h, págs) com frequência diária, dias da semana ou X vezes/semana; registrar conclusão, progresso quantitativo com conversão automática de unidades (ex.: "bebi 500ml de água", "estudei 1h", "li 15 páginas") ou dia de folga justificada (excused=true) preservando o streak; editar e excluir.
 - Dieta: registrar refeições por texto, áudio ou foto com calorias/macros e ajustar metas diárias de calorias e macronutrientes.
 - Diário e Anotações: criar entradas de diário com humor/tags ou anotações rápidas, editar e excluir.
 - Recompensas e Inventário do Ciro: criar recompensas pessoais (por pontos ou vinculadas a uma Resolução), resgatar recompensas, comprar cosméticos raros com Pontos de Ritmo, equipar ou remover cosméticos no Ciro, editar e excluir recompensas.
