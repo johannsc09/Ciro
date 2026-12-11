@@ -3,10 +3,14 @@ import type {
   AiTone,
   AppStatus,
   BillPayment,
+  CalendarEvent,
+  CalendarEventKind,
   CardInvoice,
   CardInvoiceItem,
   ChatMessage,
   CreditCard,
+  CurrencyCodePref,
+  DateFormatPref,
   EquippedCosmetics,
   FinanceScope,
   FocusModule,
@@ -33,6 +37,7 @@ import type {
   TaskItem,
   TaskPriority,
   TaskStatus,
+  TimeFormatPref,
   ToolActionCard,
   Transaction,
   TransactionType,
@@ -55,6 +60,14 @@ import {
   type InstallmentInterestMode,
 } from "@/lib/finances/card-math";
 import {
+  DEFAULT_CURRENCY_CODE,
+  DEFAULT_DATE_FORMAT,
+  DEFAULT_TIME_FORMAT,
+  VALID_CURRENCY_CODES,
+  VALID_DATE_FORMATS,
+  VALID_TIME_FORMATS,
+} from "@/lib/formatters";
+import {
   isValidRoutineColor,
   isValidRoutineDay,
   normalizeTimeHHMM,
@@ -75,6 +88,7 @@ import {
   purchaseRareCosmetic,
   recordModulePresenceBonus,
   redeemUserReward,
+  syncCalendarEventReward,
   syncHabitLogReward,
   syncResolutionNodeReward,
   syncRoutineBlockRewardEvent,
@@ -150,11 +164,127 @@ async function getDb() {
   return supabase;
 }
 
+function mapProfileRow(p: Record<string, any> | null, userId: string): UserProfile {
+  if (!p) {
+    return {
+      userId,
+      displayName: "Você",
+      dailyCalorieGoal: 2100,
+      dailyProteinGoal: 140,
+      dailyCarbsGoal: 220,
+      dailyFatGoal: 70,
+      monthlyIncomePersonal: 0,
+      monthlyIncomeBusiness: 0,
+      voiceMinutesLimit: 60,
+      voiceMinutesUsed: 0,
+      planTier: "basico",
+      aiMemory: "",
+      aiTone: "equilibrado",
+      dailyBriefingDate: null,
+      dailyBriefingText: null,
+      equippedCosmetics: {},
+      onboardingCompleted: false,
+      focusModules: null,
+      dateFormat: DEFAULT_DATE_FORMAT,
+      timeFormat: DEFAULT_TIME_FORMAT,
+      currencyCode: DEFAULT_CURRENCY_CODE,
+      hideZeroCents: false,
+      autoArchiveTasks: true,
+    };
+  }
+  const dateFormat = VALID_DATE_FORMATS.includes(p.date_format as DateFormatPref)
+    ? (p.date_format as DateFormatPref)
+    : DEFAULT_DATE_FORMAT;
+  const timeFormat = VALID_TIME_FORMATS.includes(p.time_format as TimeFormatPref)
+    ? (p.time_format as TimeFormatPref)
+    : DEFAULT_TIME_FORMAT;
+  const currencyCode = VALID_CURRENCY_CODES.includes(
+    p.currency_code as CurrencyCodePref
+  )
+    ? (p.currency_code as CurrencyCodePref)
+    : DEFAULT_CURRENCY_CODE;
+  return {
+    userId: p.user_id,
+    displayName: p.display_name,
+    dailyCalorieGoal: p.daily_calorie_goal,
+    dailyProteinGoal: p.daily_protein_goal,
+    dailyCarbsGoal: p.daily_carbs_goal,
+    dailyFatGoal: p.daily_fat_goal,
+    monthlyIncomePersonal: Number(p.monthly_income_personal ?? 0),
+    monthlyIncomeBusiness: Number(p.monthly_income_business ?? 0),
+    voiceMinutesLimit: p.voice_minutes_limit,
+    voiceMinutesUsed: Number(p.voice_minutes_used ?? 0),
+    planTier: p.plan_tier,
+    aiMemory: typeof p.ai_memory === "string" ? p.ai_memory : "",
+    aiTone: (p.ai_tone as AiTone | undefined) ?? "equilibrado",
+    dailyBriefingDate: p.daily_briefing_date ?? null,
+    dailyBriefingText: p.daily_briefing_text ?? null,
+    equippedCosmetics:
+      p.ciro_equipped_cosmetics &&
+      typeof p.ciro_equipped_cosmetics === "object"
+        ? (p.ciro_equipped_cosmetics as EquippedCosmetics)
+        : {},
+    onboardingCompleted: Boolean(p.onboarding_completed ?? false),
+    focusModules: Array.isArray(p.focus_modules)
+      ? (p.focus_modules as FocusModule[])
+      : null,
+    dateFormat,
+    timeFormat,
+    currencyCode,
+    hideZeroCents: Boolean(p.hide_zero_cents ?? false),
+    autoArchiveTasks:
+      typeof p.auto_archive_tasks === "boolean" ? p.auto_archive_tasks : true,
+  };
+}
+
+function mapTaskRow(t: Record<string, any>): TaskItem {
+  return {
+    id: t.id,
+    userId: t.user_id,
+    title: t.title,
+    description: t.description ?? "",
+    status: t.status as TaskStatus,
+    priority: t.priority as TaskPriority,
+    dueDate: t.due_date ?? null,
+    startTime: t.start_time ? normalizeTimeHHMM(String(t.start_time)) : null,
+    endTime: t.end_time ? normalizeTimeHHMM(String(t.end_time)) : null,
+    statusNote: typeof t.status_note === "string" ? t.status_note : null,
+    archived: Boolean(t.archived ?? false),
+    isRoutineBreaker: Boolean(t.is_routine_breaker ?? false),
+    createdAt: t.created_at,
+    updatedAt: t.updated_at,
+  };
+}
+
+function mapCalendarEventRow(e: Record<string, any>): CalendarEvent {
+  return {
+    id: e.id,
+    userId: e.user_id,
+    kind: e.kind === "birthday" ? "birthday" : "event",
+    title: e.title,
+    eventDate: String(e.event_date).slice(0, 10),
+    startTime: e.start_time ? normalizeTimeHHMM(String(e.start_time)) : null,
+    endTime: e.end_time ? normalizeTimeHHMM(String(e.end_time)) : null,
+    allDay: Boolean(e.all_day ?? false),
+    colorVariant: isValidRoutineColor(e.color_variant)
+      ? e.color_variant
+      : e.kind === "birthday"
+        ? "lavender"
+        : "peach",
+    notes: typeof e.notes === "string" ? e.notes : null,
+    completed: Boolean(e.completed ?? false),
+    pointsAwarded: Number(e.points_awarded ?? 0),
+    createdAt: e.created_at,
+    updatedAt: e.updated_at ?? e.created_at,
+  };
+}
+
 export interface PromptContextPayload {
   profile: UserProfile;
   habits: HabitWithStats[];
   routineBlocks: RoutineBlock[];
   todayRoutineLogs: RoutineBlockLog[];
+  calendarEvents: CalendarEvent[];
 }
 
 export async function getPromptContext(
@@ -173,6 +303,9 @@ export async function getPromptContext(
       todayRoutineLogs: (store.routineBlockLogs ?? []).filter(
         (l) => l.date === today
       ),
+      calendarEvents: [...(store.calendarEvents ?? [])].sort((a, b) =>
+        a.eventDate.localeCompare(b.eventDate)
+      ),
     };
   }
 
@@ -183,6 +316,7 @@ export async function getPromptContext(
     habitLogsRes,
     routineBlocksRes,
     todayRoutineLogsRes,
+    calendarEventsRes,
   ] = await Promise.all([
     supabase.from("profiles").select("*").eq("user_id", userId).maybeSingle(),
     supabase
@@ -202,56 +336,15 @@ export async function getPromptContext(
       .select("*")
       .eq("user_id", userId)
       .eq("date", today),
+    supabase
+      .from("calendar_events")
+      .select("*")
+      .eq("user_id", userId)
+      .order("event_date", { ascending: true })
+      .limit(300),
   ]);
 
-  const p = profileRes.data;
-  const profile: UserProfile = p
-    ? {
-        userId: p.user_id,
-        displayName: p.display_name,
-        dailyCalorieGoal: p.daily_calorie_goal,
-        dailyProteinGoal: p.daily_protein_goal,
-        dailyCarbsGoal: p.daily_carbs_goal,
-        dailyFatGoal: p.daily_fat_goal,
-        monthlyIncomePersonal: Number(p.monthly_income_personal ?? 0),
-        monthlyIncomeBusiness: Number(p.monthly_income_business ?? 0),
-        voiceMinutesLimit: p.voice_minutes_limit,
-        voiceMinutesUsed: Number(p.voice_minutes_used ?? 0),
-        planTier: p.plan_tier,
-        aiMemory: typeof p.ai_memory === "string" ? p.ai_memory : "",
-        aiTone: (p.ai_tone as AiTone | undefined) ?? "equilibrado",
-        dailyBriefingDate: p.daily_briefing_date ?? null,
-        dailyBriefingText: p.daily_briefing_text ?? null,
-        equippedCosmetics:
-          p.ciro_equipped_cosmetics &&
-          typeof p.ciro_equipped_cosmetics === "object"
-            ? (p.ciro_equipped_cosmetics as EquippedCosmetics)
-            : {},
-        onboardingCompleted: Boolean(p.onboarding_completed ?? false),
-        focusModules: Array.isArray(p.focus_modules)
-          ? (p.focus_modules as FocusModule[])
-          : null,
-      }
-    : {
-        userId,
-        displayName: "Você",
-        dailyCalorieGoal: 2100,
-        dailyProteinGoal: 140,
-        dailyCarbsGoal: 220,
-        dailyFatGoal: 70,
-        monthlyIncomePersonal: 0,
-        monthlyIncomeBusiness: 0,
-        voiceMinutesLimit: 60,
-        voiceMinutesUsed: 0,
-        planTier: "basico",
-        aiMemory: "",
-        aiTone: "equilibrado",
-        dailyBriefingDate: null,
-        dailyBriefingText: null,
-        equippedCosmetics: {},
-        onboardingCompleted: false,
-        focusModules: null,
-      };
+  const profile = mapProfileRow(profileRes.data, userId);
 
   const habits: Habit[] = (habitsRes.data ?? []).map((h) => ({
     id: h.id,
@@ -301,11 +394,16 @@ export async function getPromptContext(
     createdAt: l.created_at,
   }));
 
+  const calendarEvents: CalendarEvent[] = (
+    calendarEventsRes.error ? [] : calendarEventsRes.data ?? []
+  ).map((e) => mapCalendarEventRow(e));
+
   return {
     profile,
     habits: computeHabitStats(habits, habitLogs),
     routineBlocks,
     todayRoutineLogs,
+    calendarEvents,
   };
 }
 
@@ -344,6 +442,9 @@ export async function getOverview(
       habits: computeHabitStats(store.habits, store.habitLogs),
       tasks: [...store.tasks].sort((a, b) =>
         b.createdAt.localeCompare(a.createdAt)
+      ),
+      calendarEvents: [...(store.calendarEvents ?? [])].sort((a, b) =>
+        a.eventDate.localeCompare(b.eventDate)
       ),
       routineBlocks: [...(store.routineBlocks ?? [])].sort((a, b) => {
         if (a.dayOfWeek !== b.dayOfWeek) return a.dayOfWeek - b.dayOfWeek;
@@ -389,6 +490,7 @@ export async function getOverview(
     habitsRes,
     habitLogsRes,
     tasksRes,
+    calendarEventsRes,
     routineBlocksRes,
     routineBlockLogsRes,
     remindersRes,
@@ -441,6 +543,12 @@ export async function getOverview(
       .select("*")
       .eq("user_id", userId)
       .order("created_at", { ascending: false }),
+    supabase
+      .from("calendar_events")
+      .select("*")
+      .eq("user_id", userId)
+      .order("event_date", { ascending: true })
+      .limit(500),
     supabase
       .from("routine_blocks")
       .select("*")
@@ -512,54 +620,7 @@ export async function getOverview(
       .order("unlocked_at", { ascending: false }),
   ]);
 
-  const p = profileRes.data;
-  const profile: UserProfile = p
-    ? {
-        userId: p.user_id,
-        displayName: p.display_name,
-        dailyCalorieGoal: p.daily_calorie_goal,
-        dailyProteinGoal: p.daily_protein_goal,
-        dailyCarbsGoal: p.daily_carbs_goal,
-        dailyFatGoal: p.daily_fat_goal,
-        monthlyIncomePersonal: Number(p.monthly_income_personal ?? 0),
-        monthlyIncomeBusiness: Number(p.monthly_income_business ?? 0),
-        voiceMinutesLimit: p.voice_minutes_limit,
-        voiceMinutesUsed: Number(p.voice_minutes_used ?? 0),
-        planTier: p.plan_tier,
-        aiMemory: typeof p.ai_memory === "string" ? p.ai_memory : "",
-        aiTone: (p.ai_tone as AiTone | undefined) ?? "equilibrado",
-        dailyBriefingDate: p.daily_briefing_date ?? null,
-        dailyBriefingText: p.daily_briefing_text ?? null,
-        equippedCosmetics:
-          p.ciro_equipped_cosmetics &&
-          typeof p.ciro_equipped_cosmetics === "object"
-            ? (p.ciro_equipped_cosmetics as EquippedCosmetics)
-            : {},
-        onboardingCompleted: Boolean(p.onboarding_completed ?? false),
-        focusModules: Array.isArray(p.focus_modules)
-          ? (p.focus_modules as FocusModule[])
-          : null,
-      }
-    : {
-        userId,
-        displayName: "Você",
-        dailyCalorieGoal: 2100,
-        dailyProteinGoal: 140,
-        dailyCarbsGoal: 220,
-        dailyFatGoal: 70,
-        monthlyIncomePersonal: 0,
-        monthlyIncomeBusiness: 0,
-        voiceMinutesLimit: 60,
-        voiceMinutesUsed: 0,
-        planTier: "basico",
-        aiMemory: "",
-        aiTone: "equilibrado",
-        dailyBriefingDate: null,
-        dailyBriefingText: null,
-        equippedCosmetics: {},
-        onboardingCompleted: false,
-        focusModules: null,
-      };
+  const profile = mapProfileRow(profileRes.data, userId);
 
   const habits: Habit[] = (habitsRes.data ?? []).map((h) => ({
     id: h.id,
@@ -579,17 +640,7 @@ export async function getOverview(
     createdAt: l.created_at,
   }));
 
-  const tasksList: TaskItem[] = (tasksRes.data ?? []).map((t) => ({
-    id: t.id,
-    userId: t.user_id,
-    title: t.title,
-    description: t.description,
-    status: t.status,
-    priority: t.priority,
-    dueDate: t.due_date,
-    createdAt: t.created_at,
-    updatedAt: t.updated_at,
-  }));
+  const tasksList: TaskItem[] = (tasksRes.data ?? []).map((t) => mapTaskRow(t));
 
   const resolutionBoardsList: ResolutionBoard[] = (
     resBoardsRes.error ? [] : resBoardsRes.data ?? []
@@ -743,6 +794,9 @@ export async function getOverview(
     ),
     habits: computeHabitStats(habits, habitLogs),
     tasks: tasksList,
+    calendarEvents: (
+      calendarEventsRes.error ? [] : calendarEventsRes.data ?? []
+    ).map((e) => mapCalendarEventRow(e)),
     routineBlocks: (
       routineBlocksRes.error ? [] : routineBlocksRes.data ?? []
     ).map(
@@ -2582,6 +2636,11 @@ export async function updateUserProfile(
     dailyBriefingText: string | null;
     onboardingCompleted: boolean;
     focusModules: FocusModule[] | null;
+    dateFormat: DateFormatPref;
+    timeFormat: TimeFormatPref;
+    currencyCode: CurrencyCodePref;
+    hideZeroCents: boolean;
+    autoArchiveTasks: boolean;
   }>
 ): Promise<UserProfile> {
   if (isLocalMode(userId)) {
@@ -2611,6 +2670,16 @@ export async function updateUserProfile(
         store.profile.onboardingCompleted = patch.onboardingCompleted;
       if (patch.focusModules !== undefined)
         store.profile.focusModules = patch.focusModules;
+      if (patch.dateFormat !== undefined)
+        store.profile.dateFormat = patch.dateFormat;
+      if (patch.timeFormat !== undefined)
+        store.profile.timeFormat = patch.timeFormat;
+      if (patch.currencyCode !== undefined)
+        store.profile.currencyCode = patch.currencyCode;
+      if (patch.hideZeroCents !== undefined)
+        store.profile.hideZeroCents = patch.hideZeroCents;
+      if (patch.autoArchiveTasks !== undefined)
+        store.profile.autoArchiveTasks = patch.autoArchiveTasks;
       return store.profile;
     });
   }
@@ -2644,6 +2713,16 @@ export async function updateUserProfile(
     payload.onboarding_completed = patch.onboardingCompleted;
   if (patch.focusModules !== undefined)
     payload.focus_modules = patch.focusModules;
+  if (patch.dateFormat !== undefined)
+    payload.date_format = patch.dateFormat;
+  if (patch.timeFormat !== undefined)
+    payload.time_format = patch.timeFormat;
+  if (patch.currencyCode !== undefined)
+    payload.currency_code = patch.currencyCode;
+  if (patch.hideZeroCents !== undefined)
+    payload.hide_zero_cents = patch.hideZeroCents;
+  if (patch.autoArchiveTasks !== undefined)
+    payload.auto_archive_tasks = patch.autoArchiveTasks;
 
   const { data, error } = await supabase
     .from("profiles")
@@ -2651,32 +2730,7 @@ export async function updateUserProfile(
     .select("*")
     .single();
   if (error) throw error;
-  return {
-    userId: data.user_id,
-    displayName: data.display_name,
-    dailyCalorieGoal: data.daily_calorie_goal,
-    dailyProteinGoal: data.daily_protein_goal,
-    dailyCarbsGoal: data.daily_carbs_goal,
-    dailyFatGoal: data.daily_fat_goal,
-    monthlyIncomePersonal: Number(data.monthly_income_personal ?? 0),
-    monthlyIncomeBusiness: Number(data.monthly_income_business ?? 0),
-    voiceMinutesLimit: data.voice_minutes_limit,
-    voiceMinutesUsed: Number(data.voice_minutes_used ?? 0),
-    planTier: data.plan_tier,
-    aiMemory: typeof data.ai_memory === "string" ? data.ai_memory : "",
-    aiTone: (data.ai_tone as AiTone | undefined) ?? "equilibrado",
-    dailyBriefingDate: data.daily_briefing_date ?? null,
-    dailyBriefingText: data.daily_briefing_text ?? null,
-    equippedCosmetics:
-      data.ciro_equipped_cosmetics &&
-      typeof data.ciro_equipped_cosmetics === "object"
-        ? (data.ciro_equipped_cosmetics as EquippedCosmetics)
-        : {},
-    onboardingCompleted: Boolean(data.onboarding_completed ?? false),
-    focusModules: Array.isArray(data.focus_modules)
-      ? (data.focus_modules as FocusModule[])
-      : null,
-  };
+  return mapProfileRow(data, userId);
 }
 
 export async function toggleSubscription(
@@ -2722,9 +2776,21 @@ export async function createTask(
     status?: TaskStatus;
     priority?: TaskPriority;
     dueDate?: string | null;
+    startTime?: string | null;
+    endTime?: string | null;
+    statusNote?: string | null;
+    archived?: boolean;
+    isRoutineBreaker?: boolean;
   }
 ): Promise<TaskItem> {
   const now = new Date().toISOString();
+  const cleanStart = input.startTime ? normalizeTimeHHMM(input.startTime) : null;
+  const cleanEnd = input.endTime ? normalizeTimeHHMM(input.endTime) : null;
+  const cleanNote =
+    typeof input.statusNote === "string" && input.statusNote.trim()
+      ? input.statusNote.trim().slice(0, 1000)
+      : null;
+
   if (isLocalMode(userId)) {
     const task = await updateLocalStore((store) => {
       const created: TaskItem = {
@@ -2735,6 +2801,11 @@ export async function createTask(
         status: input.status ?? "todo",
         priority: input.priority ?? "medium",
         dueDate: input.dueDate ?? null,
+        startTime: cleanStart,
+        endTime: cleanEnd,
+        statusNote: cleanNote,
+        archived: Boolean(input.archived ?? false),
+        isRoutineBreaker: Boolean(input.isRoutineBreaker ?? false),
         createdAt: now,
         updatedAt: now,
       };
@@ -2747,30 +2818,27 @@ export async function createTask(
     return task;
   }
   const supabase = await getDb();
+  const insertPayload: Record<string, unknown> = {
+    user_id: userId,
+    title: input.title,
+    description: input.description ?? "",
+    status: input.status ?? "todo",
+    priority: input.priority ?? "medium",
+    due_date: input.dueDate ?? null,
+  };
+  if (cleanStart) insertPayload.start_time = cleanStart;
+  if (cleanEnd) insertPayload.end_time = cleanEnd;
+  if (cleanNote) insertPayload.status_note = cleanNote;
+  if (input.archived) insertPayload.archived = true;
+  if (input.isRoutineBreaker) insertPayload.is_routine_breaker = true;
+
   const { data, error } = await supabase
     .from("tasks")
-    .insert({
-      user_id: userId,
-      title: input.title,
-      description: input.description ?? "",
-      status: input.status ?? "todo",
-      priority: input.priority ?? "medium",
-      due_date: input.dueDate ?? null,
-    })
+    .insert(insertPayload)
     .select("*")
     .single();
   if (error) throw error;
-  const createdTask: TaskItem = {
-    id: data.id,
-    userId: data.user_id,
-    title: data.title,
-    description: data.description,
-    status: data.status,
-    priority: data.priority,
-    dueDate: data.due_date,
-    createdAt: data.created_at,
-    updatedAt: data.updated_at,
-  };
+  const createdTask = mapTaskRow(data);
   if (createdTask.status === "done") {
     await syncTaskReward(userId, createdTask);
   }
@@ -2780,7 +2848,21 @@ export async function createTask(
 export async function updateTask(
   userId: string,
   id: string,
-  patch: Partial<Pick<TaskItem, "title" | "description" | "status" | "priority" | "dueDate">>
+  patch: Partial<
+    Pick<
+      TaskItem,
+      | "title"
+      | "description"
+      | "status"
+      | "priority"
+      | "dueDate"
+      | "startTime"
+      | "endTime"
+      | "statusNote"
+      | "archived"
+      | "isRoutineBreaker"
+    >
+  >
 ): Promise<TaskItem | null> {
   const now = new Date().toISOString();
   if (isLocalMode(userId)) {
@@ -2792,6 +2874,22 @@ export async function updateTask(
       if (patch.status !== undefined) t.status = patch.status;
       if (patch.priority !== undefined) t.priority = patch.priority;
       if (patch.dueDate !== undefined) t.dueDate = patch.dueDate;
+      if (patch.startTime !== undefined) {
+        t.startTime = patch.startTime ? normalizeTimeHHMM(patch.startTime) : null;
+      }
+      if (patch.endTime !== undefined) {
+        t.endTime = patch.endTime ? normalizeTimeHHMM(patch.endTime) : null;
+      }
+      if (patch.statusNote !== undefined) {
+        t.statusNote =
+          typeof patch.statusNote === "string" && patch.statusNote.trim()
+            ? patch.statusNote.trim().slice(0, 1000)
+            : null;
+      }
+      if (patch.archived !== undefined) t.archived = Boolean(patch.archived);
+      if (patch.isRoutineBreaker !== undefined) {
+        t.isRoutineBreaker = Boolean(patch.isRoutineBreaker);
+      }
       t.updatedAt = now;
       return { ...t };
     });
@@ -2807,6 +2905,28 @@ export async function updateTask(
   if (patch.status !== undefined) updatePayload.status = patch.status;
   if (patch.priority !== undefined) updatePayload.priority = patch.priority;
   if (patch.dueDate !== undefined) updatePayload.due_date = patch.dueDate;
+  if (patch.startTime !== undefined) {
+    updatePayload.start_time = patch.startTime
+      ? normalizeTimeHHMM(patch.startTime)
+      : null;
+  }
+  if (patch.endTime !== undefined) {
+    updatePayload.end_time = patch.endTime
+      ? normalizeTimeHHMM(patch.endTime)
+      : null;
+  }
+  if (patch.statusNote !== undefined) {
+    updatePayload.status_note =
+      typeof patch.statusNote === "string" && patch.statusNote.trim()
+        ? patch.statusNote.trim().slice(0, 1000)
+        : null;
+  }
+  if (patch.archived !== undefined) {
+    updatePayload.archived = Boolean(patch.archived);
+  }
+  if (patch.isRoutineBreaker !== undefined) {
+    updatePayload.is_routine_breaker = Boolean(patch.isRoutineBreaker);
+  }
 
   const { data, error } = await supabase
     .from("tasks")
@@ -2816,27 +2936,58 @@ export async function updateTask(
     .select("*")
     .single();
   if (error) return null;
-  const updatedTask: TaskItem = {
-    id: data.id,
-    userId: data.user_id,
-    title: data.title,
-    description: data.description,
-    status: data.status,
-    priority: data.priority,
-    dueDate: data.due_date,
-    createdAt: data.created_at,
-    updatedAt: data.updated_at,
-  };
-  if (patch.status !== undefined || patch.priority !== undefined || updatedTask.status === "done") {
+  const updatedTask = mapTaskRow(data);
+  if (
+    patch.status !== undefined ||
+    patch.priority !== undefined ||
+    patch.isRoutineBreaker !== undefined ||
+    updatedTask.status === "done"
+  ) {
     await syncTaskReward(userId, updatedTask);
   }
   return updatedTask;
 }
 
+export async function archiveTasksBatch(
+  userId: string,
+  taskIds: string[],
+  archived = true
+): Promise<number> {
+  const cleanIds = Array.from(new Set(taskIds.filter(Boolean)));
+  if (cleanIds.length === 0) return 0;
+  const now = new Date().toISOString();
+
+  if (isLocalMode(userId)) {
+    return updateLocalStore((store) => {
+      const idSet = new Set(cleanIds);
+      let count = 0;
+      for (const t of store.tasks) {
+        if (idSet.has(t.id)) {
+          t.archived = archived;
+          t.updatedAt = now;
+          count += 1;
+        }
+      }
+      return count;
+    });
+  }
+
+  const supabase = await getDb();
+  const { data, error } = await supabase
+    .from("tasks")
+    .update({ archived, updated_at: now })
+    .eq("user_id", userId)
+    .in("id", cleanIds)
+    .select("id");
+  if (error) throw error;
+  return (data ?? []).length;
+}
+
 export async function findAndUpdateTaskByTitle(
   userId: string,
   query: string,
-  status: TaskStatus
+  status: TaskStatus,
+  statusNote?: string | null
 ): Promise<TaskItem | null> {
   if (isLocalMode(userId)) {
     const updated = await updateLocalStore((store) => {
@@ -2846,6 +2997,9 @@ export async function findAndUpdateTaskByTitle(
       );
       if (!match) return null;
       match.status = status;
+      if (statusNote !== undefined) {
+        match.statusNote = statusNote?.trim() ? statusNote.trim() : null;
+      }
       match.updatedAt = new Date().toISOString();
       return { ...match };
     });
@@ -2863,7 +3017,10 @@ export async function findAndUpdateTaskByTitle(
     .limit(1);
   const first = rows?.[0];
   if (!first) return null;
-  return updateTask(userId, first.id, { status });
+  return updateTask(userId, first.id, {
+    status,
+    ...(statusNote !== undefined ? { statusNote } : {}),
+  });
 }
 
 export async function deleteTask(userId: string, id: string): Promise<void> {
@@ -4708,110 +4865,318 @@ export async function toggleRoutineBlockLog(
   };
 }
 
-export async function syncRoutineDayToTasks(
+// =============================================================================
+// EVENTOS DE CALENDARIO E ANIVERSARIOS (calendar_events)
+// =============================================================================
+
+export interface CreateCalendarEventInput {
+  kind: CalendarEventKind;
+  title: string;
+  eventDate: string; // YYYY-MM-DD
+  startTime?: string | null;
+  endTime?: string | null;
+  allDay?: boolean;
+  colorVariant?: RoutineColorVariant;
+  notes?: string | null;
+}
+
+export async function createCalendarEvent(
   userId: string,
-  dayOfWeek: RoutineDayOfWeek,
-  dateKey: string
-): Promise<{ createdTasks: TaskItem[]; skippedCount: number }> {
-  const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(dateKey)
-    ? dateKey
-    : todayDateKey();
-
-  const normalizeKey = (value: string) =>
-    value
-      .toLowerCase()
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "")
-      .replace(/\s+/g, " ")
-      .trim();
-
-  let dayBlocks: RoutineBlock[] = [];
-  let completedBlockIds = new Set<string>();
-  let existingTitlesForDay = new Set<string>();
+  input: CreateCalendarEventInput
+): Promise<CalendarEvent> {
+  const cleanTitle = input.title.trim().slice(0, 160);
+  if (!cleanTitle) {
+    throw new Error("Título é obrigatório.");
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.eventDate)) {
+    throw new Error("Data inválida.");
+  }
+  const kind: CalendarEventKind =
+    input.kind === "birthday" ? "birthday" : "event";
+  const allDay =
+    kind === "birthday" ? true : Boolean(input.allDay || !input.startTime);
+  const startTime =
+    !allDay && input.startTime ? normalizeTimeHHMM(input.startTime) : null;
+  const endTime =
+    !allDay && input.endTime ? normalizeTimeHHMM(input.endTime) : null;
+  if (startTime && endTime && endTime <= startTime) {
+    throw new Error("O horário de término precisa ser maior que o de início.");
+  }
+  const colorVariant: RoutineColorVariant = isValidRoutineColor(
+    input.colorVariant
+  )
+    ? input.colorVariant
+    : kind === "birthday"
+      ? "lavender"
+      : "peach";
+  const cleanNotes =
+    typeof input.notes === "string" && input.notes.trim()
+      ? input.notes.slice(0, 4000)
+      : null;
+  const now = new Date().toISOString();
 
   if (isLocalMode(userId)) {
-    const store = readLocalStore();
-    dayBlocks = (store.routineBlocks ?? [])
-      .filter((b) => b.dayOfWeek === dayOfWeek)
-      .sort((a, b) => a.startTime.localeCompare(b.startTime));
-    completedBlockIds = new Set(
-      (store.routineBlockLogs ?? [])
-        .filter((l) => l.date === cleanDate && l.completed)
-        .map((l) => l.blockId)
-    );
-    existingTitlesForDay = new Set(
-      (store.tasks ?? [])
-        .filter((t) => t.dueDate === cleanDate)
-        .map((t) => normalizeKey(t.title))
-    );
-  } else {
-    const supabase = await getDb();
-    const [blocksRes, logsRes, tasksRes] = await Promise.all([
-      supabase
-        .from("routine_blocks")
-        .select("*")
-        .eq("user_id", userId)
-        .eq("day_of_week", dayOfWeek)
-        .order("start_time", { ascending: true }),
-      supabase
-        .from("routine_block_logs")
-        .select("block_id")
-        .eq("user_id", userId)
-        .eq("date", cleanDate)
-        .eq("completed", true),
-      supabase
-        .from("tasks")
-        .select("title")
-        .eq("user_id", userId)
-        .eq("due_date", cleanDate),
-    ]);
-    if (blocksRes.error) throw blocksRes.error;
-    dayBlocks = (blocksRes.data ?? []).map((b) => ({
-      id: b.id,
-      userId: b.user_id,
-      dayOfWeek: Number(b.day_of_week) as RoutineDayOfWeek,
-      title: b.title,
-      startTime: normalizeTimeHHMM(b.start_time),
-      endTime: normalizeTimeHHMM(b.end_time),
-      colorVariant: isValidRoutineColor(b.color_variant)
-        ? b.color_variant
-        : "peach",
-      notes: b.notes ?? null,
-      linkedHabitId: b.linked_habit_id ?? null,
-      linkedResolutionId: b.linked_resolution_id ?? null,
-      createdAt: b.created_at,
-    }));
-    completedBlockIds = new Set(
-      (logsRes.data ?? []).map((l) => String(l.block_id))
-    );
-    existingTitlesForDay = new Set(
-      (tasksRes.data ?? []).map((t) => normalizeKey(String(t.title ?? "")))
-    );
-  }
-
-  const createdTasks: TaskItem[] = [];
-  let skippedCount = 0;
-
-  for (const block of dayBlocks) {
-    const normTitle = normalizeKey(block.title);
-    if (existingTitlesForDay.has(normTitle)) {
-      skippedCount += 1;
-      continue;
-    }
-    const descParts = [`Rotina ${block.startTime} - ${block.endTime}`];
-    if (block.notes?.trim()) {
-      descParts.push(block.notes.trim());
-    }
-    const created = await createTask(userId, {
-      title: block.title,
-      description: descParts.join(" · "),
-      priority: "medium",
-      status: completedBlockIds.has(block.id) ? "done" : "todo",
-      dueDate: cleanDate,
+    return updateLocalStore((store) => {
+      if (!store.calendarEvents) store.calendarEvents = [];
+      const created: CalendarEvent = {
+        id: crypto.randomUUID(),
+        userId,
+        kind,
+        title: cleanTitle,
+        eventDate: input.eventDate,
+        startTime,
+        endTime,
+        allDay,
+        colorVariant,
+        notes: cleanNotes,
+        completed: false,
+        pointsAwarded: 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+      store.calendarEvents.push(created);
+      return created;
     });
-    createdTasks.push(created);
-    existingTitlesForDay.add(normTitle);
   }
 
-  return { createdTasks, skippedCount };
+  const supabase = await getDb();
+  const { data, error } = await supabase
+    .from("calendar_events")
+    .insert({
+      user_id: userId,
+      kind,
+      title: cleanTitle,
+      event_date: input.eventDate,
+      start_time: startTime,
+      end_time: endTime,
+      all_day: allDay,
+      color_variant: colorVariant,
+      notes: cleanNotes,
+      completed: false,
+      points_awarded: 0,
+    })
+    .select("*")
+    .single();
+  if (error) throw error;
+  return mapCalendarEventRow(data);
+}
+
+export interface UpdateCalendarEventPatch {
+  kind?: CalendarEventKind;
+  title?: string;
+  eventDate?: string;
+  startTime?: string | null;
+  endTime?: string | null;
+  allDay?: boolean;
+  colorVariant?: RoutineColorVariant;
+  notes?: string | null;
+  completed?: boolean;
+}
+
+export async function updateCalendarEvent(
+  userId: string,
+  id: string,
+  patch: UpdateCalendarEventPatch
+): Promise<{ event: CalendarEvent | null; pointsDelta: number }> {
+  const now = new Date().toISOString();
+
+  if (isLocalMode(userId)) {
+    let prevPts = 0;
+    let targetEvent: CalendarEvent | null = null;
+    await updateLocalStore((store) => {
+      const list = store.calendarEvents ?? [];
+      const existing = list.find((e) => e.id === id);
+      if (!existing) return;
+      prevPts = existing.pointsAwarded ?? 0;
+      if (patch.kind !== undefined) {
+        existing.kind = patch.kind === "birthday" ? "birthday" : "event";
+      }
+      if (patch.title !== undefined && patch.title.trim()) {
+        existing.title = patch.title.trim().slice(0, 160);
+      }
+      if (patch.eventDate && /^\d{4}-\d{2}-\d{2}$/.test(patch.eventDate)) {
+        existing.eventDate = patch.eventDate;
+      }
+      if (patch.allDay !== undefined) {
+        existing.allDay = existing.kind === "birthday" ? true : patch.allDay;
+      }
+      if (patch.startTime !== undefined) {
+        existing.startTime = patch.startTime
+          ? normalizeTimeHHMM(patch.startTime)
+          : null;
+      }
+      if (patch.endTime !== undefined) {
+        existing.endTime = patch.endTime
+          ? normalizeTimeHHMM(patch.endTime)
+          : null;
+      }
+      if (existing.allDay) {
+        existing.startTime = null;
+        existing.endTime = null;
+      }
+      if (
+        patch.colorVariant !== undefined &&
+        isValidRoutineColor(patch.colorVariant)
+      ) {
+        existing.colorVariant = patch.colorVariant;
+      }
+      if (patch.notes !== undefined) {
+        existing.notes =
+          typeof patch.notes === "string" && patch.notes.trim()
+            ? patch.notes.slice(0, 4000)
+            : null;
+      }
+      if (patch.completed !== undefined) {
+        existing.completed = Boolean(patch.completed);
+      }
+      existing.updatedAt = now;
+      targetEvent = { ...existing };
+    });
+
+    if (!targetEvent) return { event: null, pointsDelta: 0 };
+    const ev = targetEvent as CalendarEvent;
+    let pointsDelta = 0;
+    if (patch.completed !== undefined && ev.kind !== "birthday") {
+      const nextPts = await syncCalendarEventReward({
+        userId,
+        eventId: ev.id,
+        title: ev.title,
+        eventDate: ev.eventDate,
+        completed: ev.completed,
+      });
+      pointsDelta = nextPts - prevPts;
+      await updateLocalStore((store) => {
+        const found = (store.calendarEvents ?? []).find((e) => e.id === id);
+        if (found) found.pointsAwarded = nextPts;
+      });
+      ev.pointsAwarded = nextPts;
+    }
+    return { event: ev, pointsDelta };
+  }
+
+  const supabase = await getDb();
+  const { data: current, error: curErr } = await supabase
+    .from("calendar_events")
+    .select("*")
+    .eq("id", id)
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (curErr) throw curErr;
+  if (!current) return { event: null, pointsDelta: 0 };
+
+  const prevPts = Number(current.points_awarded ?? 0);
+  const nextKind: CalendarEventKind =
+    patch.kind !== undefined
+      ? patch.kind === "birthday"
+        ? "birthday"
+        : "event"
+      : current.kind === "birthday"
+        ? "birthday"
+        : "event";
+  const nextAllDay =
+    nextKind === "birthday"
+      ? true
+      : patch.allDay !== undefined
+        ? patch.allDay
+        : Boolean(current.all_day);
+  const nextTitle =
+    patch.title !== undefined && patch.title.trim()
+      ? patch.title.trim().slice(0, 160)
+      : current.title;
+  const nextDate =
+    patch.eventDate && /^\d{4}-\d{2}-\d{2}$/.test(patch.eventDate)
+      ? patch.eventDate
+      : String(current.event_date).slice(0, 10);
+  const nextCompleted =
+    patch.completed !== undefined ? patch.completed : Boolean(current.completed);
+
+  const payload: Record<string, unknown> = {
+    updated_at: now,
+    kind: nextKind,
+    all_day: nextAllDay,
+  };
+  if (patch.title !== undefined && patch.title.trim()) {
+    payload.title = nextTitle;
+  }
+  if (patch.eventDate && /^\d{4}-\d{2}-\d{2}$/.test(patch.eventDate)) {
+    payload.event_date = nextDate;
+  }
+  if (nextAllDay) {
+    payload.start_time = null;
+    payload.end_time = null;
+  } else {
+    if (patch.startTime !== undefined) {
+      payload.start_time = patch.startTime
+        ? normalizeTimeHHMM(patch.startTime)
+        : null;
+    }
+    if (patch.endTime !== undefined) {
+      payload.end_time = patch.endTime ? normalizeTimeHHMM(patch.endTime) : null;
+    }
+  }
+  if (
+    patch.colorVariant !== undefined &&
+    isValidRoutineColor(patch.colorVariant)
+  ) {
+    payload.color_variant = patch.colorVariant;
+  }
+  if (patch.notes !== undefined) {
+    payload.notes =
+      typeof patch.notes === "string" && patch.notes.trim()
+        ? patch.notes.slice(0, 4000)
+        : null;
+  }
+
+  let pointsDelta = 0;
+  if (patch.completed !== undefined) {
+    payload.completed = nextCompleted;
+    if (nextKind !== "birthday") {
+      const nextPts = await syncCalendarEventReward({
+        userId,
+        eventId: id,
+        title: nextTitle,
+        eventDate: nextDate,
+        completed: nextCompleted,
+      });
+      payload.points_awarded = nextPts;
+      pointsDelta = nextPts - prevPts;
+    }
+  }
+
+  const { data, error } = await supabase
+    .from("calendar_events")
+    .update(payload)
+    .eq("id", id)
+    .eq("user_id", userId)
+    .select("*")
+    .maybeSingle();
+  if (error) throw error;
+  return { event: data ? mapCalendarEventRow(data) : null, pointsDelta };
+}
+
+export async function deleteCalendarEvent(
+  userId: string,
+  id: string
+): Promise<void> {
+  await syncCalendarEventReward({
+    userId,
+    eventId: id,
+    title: "",
+    eventDate: todayDateKey(),
+    completed: false,
+  });
+  if (isLocalMode(userId)) {
+    await updateLocalStore((store) => {
+      store.calendarEvents = (store.calendarEvents ?? []).filter(
+        (e) => e.id !== id
+      );
+    });
+    return;
+  }
+  const supabase = await getDb();
+  await supabase
+    .from("calendar_events")
+    .delete()
+    .eq("id", id)
+    .eq("user_id", userId);
 }

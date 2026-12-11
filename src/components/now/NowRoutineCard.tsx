@@ -1,9 +1,11 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
-import { ArrowRight, Clock } from "lucide-react";
+import { ArrowRight, Cake, Clock } from "lucide-react";
 import { useTony } from "@/context/TonyContext";
 import { useRoutine } from "@/hooks/useRoutine";
+import { useCalendar } from "@/hooks/useCalendar";
+import { useFormatters } from "@/hooks/useFormatters";
 import {
   formatCountdownMinutes,
   getNowAndNextRoutineBlocks,
@@ -22,6 +24,8 @@ export function NowRoutineCard() {
     toggleBlockCompletion,
     updateBlock,
   } = useRoutine();
+  const { events } = useCalendar();
+  const { formatTime } = useFormatters();
 
   const [nowInfo, setNowInfo] = useState(() => getSaoPauloNowInfo());
 
@@ -41,14 +45,37 @@ export function NowRoutineCard() {
     [resolutionNodes]
   );
 
+  const todayKey = nowInfo.dateKey;
+  const [, todayMM, todayDD] = todayKey.split("-");
+
+  const todayBirthdays = useMemo(
+    () =>
+      events.filter((e) => {
+        if (e.kind !== "birthday") return false;
+        const [, em, ed] = e.eventDate.split("-");
+        return em === todayMM && ed === todayDD;
+      }),
+    [events, todayDD, todayMM]
+  );
+
+  const todaySpecialEvents = useMemo(
+    () => events.filter((e) => e.kind === "event" && e.eventDate === todayKey),
+    [events, todayKey]
+  );
+
   const { currentBlocks, nextBlocks, minutesUntilNext, todayBlocks } = useMemo(
     () => getNowAndNextRoutineBlocks(blocks, nowInfo),
     [blocks, nowInfo]
   );
 
-  if (blocks.length === 0) return null;
+  if (
+    blocks.length === 0 &&
+    todayBirthdays.length === 0 &&
+    todaySpecialEvents.length === 0
+  ) {
+    return null;
+  }
 
-  const todayKey = nowInfo.dateKey;
   const completedTodayCount = todayBlocks.filter((b) =>
     isCompletedOnDate(b.id, todayKey)
   ).length;
@@ -76,15 +103,14 @@ export function NowRoutineCard() {
 
   return (
     <section
-      aria-label="Rotina em andamento"
+      aria-label="Agenda e rotina em andamento"
       className="ciro-reveal ciro-reveal-4 w-full min-w-0 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 sm:p-5"
     >
-      {/* Cabecalho */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="min-w-0">
           <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--accent)]">
             <Clock aria-hidden={true} className="h-3.5 w-3.5" />
-            <span>Rotina em andamento</span>
+            <span>Agenda de hoje</span>
           </div>
           <div className="mt-0.5 flex flex-wrap items-center gap-2">
             <h2 className="font-editorial text-lg font-medium text-[var(--ink-primary)] sm:text-xl">
@@ -108,13 +134,33 @@ export function NowRoutineCard() {
 
         <button
           type="button"
-          onClick={() => openTasksTab("routine")}
+          onClick={() => openTasksTab("calendar")}
           className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-xs font-semibold text-[var(--ink-primary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
         >
-          <span>Abrir Rotina</span>
+          <span>Abrir Calendário</span>
           <ArrowRight aria-hidden={true} className="h-3.5 w-3.5" />
         </button>
       </div>
+
+      {/* Aniversarios de hoje */}
+      {todayBirthdays.length > 0 && (
+        <div className="mt-3 flex flex-wrap gap-2">
+          {todayBirthdays.map((b) => (
+            <span
+              key={b.id}
+              style={{
+                backgroundColor: "var(--routine-lavender-bg)",
+                borderColor: "var(--routine-lavender-border)",
+                color: "var(--routine-lavender-ink)",
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold"
+            >
+              <Cake aria-hidden={true} className="h-3.5 w-3.5 shrink-0" />
+              <span>{b.title}</span>
+            </span>
+          ))}
+        </div>
+      )}
 
       {/* Bloco(s) atual(is) respeitando layout lado a lado se simultaneos */}
       {currentBlocks.length > 0 && (
@@ -145,7 +191,22 @@ export function NowRoutineCard() {
         </div>
       )}
 
-      {/* Linha discreta com o Proximo Bloco do dia e quanto tempo falta */}
+      {/* Eventos pontuais de hoje */}
+      {todaySpecialEvents.length > 0 && (
+        <div className="mt-2.5 flex flex-wrap gap-1.5">
+          {todaySpecialEvents.map((ev) => (
+            <span
+              key={ev.id}
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-primary)]"
+            >
+              {ev.startTime ? `${formatTime(ev.startTime)} · ` : ""}
+              {ev.title}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {/* Linha discreta com o Proximo Bloco do dia */}
       <div className="mt-3 flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2.5 text-xs">
         {firstNext && firstNextColor && minutesUntilNext !== null ? (
           <>
@@ -167,7 +228,7 @@ export function NowRoutineCard() {
                 </span>
               )}
               <span className="shrink-0 tabular-nums text-[var(--ink-secondary)]">
-                ({firstNext.startTime})
+                ({formatTime(firstNext.startTime)})
               </span>
             </div>
             <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--accent)]">
@@ -177,7 +238,7 @@ export function NowRoutineCard() {
         ) : (
           <span className="text-[11px] text-[var(--ink-muted)]">
             {todayBlocks.length === 0
-              ? "Nenhum bloco planejado para hoje. Toque em Abrir Rotina para ajustar."
+              ? "Nenhum bloco recorrente para hoje. Abra o Calendário para planejar."
               : allTodayDone
                 ? "Todos os blocos previstos para hoje já foram concluídos."
                 : "Sem mais blocos agendados para o restante de hoje."}

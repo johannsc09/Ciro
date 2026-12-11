@@ -75,7 +75,7 @@ export async function runTonyChatTurn(
 
   const client = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY! });
   const [
-    { profile, habits, routineBlocks, todayRoutineLogs },
+    { profile, habits, routineBlocks, todayRoutineLogs, calendarEvents },
     previousInteractionId,
   ] = await Promise.all([
     getPromptContext(params.userId),
@@ -85,6 +85,7 @@ export async function runTonyChatTurn(
   const systemInstruction = buildTonySystemPrompt(profile, habits, {
     blocks: routineBlocks,
     todayLogs: todayRoutineLogs,
+    calendarEvents,
   });
   const tools = getInteractionsTools();
 

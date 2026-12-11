@@ -11,19 +11,14 @@ import {
   TrendingUp,
 } from "lucide-react";
 import { useTony } from "@/context/TonyContext";
+import { useFormatters } from "@/hooks/useFormatters";
 import { CleanMessageText } from "@/components/chat/CleanMessageText";
 import { computeWeeklyRoutineAdherence } from "@/lib/routine/helpers";
 import type { WeeklySummary } from "@/types/domain";
 
-function formatBRL(v: number) {
-  return new Intl.NumberFormat("pt-BR", {
-    style: "currency",
-    currency: "BRL",
-  }).format(v);
-}
-
 export function WeeklySummaryView() {
   const { data, patchData, openTasksTab } = useTony();
+  const { formatCurrency, formatDate } = useFormatters();
   const [generating, setGenerating] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
@@ -120,7 +115,7 @@ export function WeeklySummaryView() {
 
             <button
               type="button"
-              onClick={() => openTasksTab("routine")}
+              onClick={() => openTasksTab("calendar")}
               className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-xs font-semibold text-[var(--ink-primary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
             >
               <span>
@@ -293,7 +288,7 @@ export function WeeklySummaryView() {
               >
                 <CalendarRange aria-hidden={true} className="h-3.5 w-3.5" />
                 <span>
-                  {s.weekStart} a {s.weekEnd}
+                  {formatDate(s.weekStart)} a {formatDate(s.weekEnd)}
                 </span>
               </button>
             ))}
@@ -314,7 +309,7 @@ export function WeeklySummaryView() {
                       : "text-[var(--clay-ink)]"
                   }`}
                 >
-                  {formatBRL(active.metrics.netBalance)}
+                  {formatCurrency(active.metrics.netBalance)}
                 </div>
               </div>
               <div className="border-l border-[var(--border-subtle)] p-4 sm:border-l-0">
@@ -346,11 +341,11 @@ export function WeeklySummaryView() {
             <article className="ciro-reveal ciro-reveal-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-3 text-xs text-[var(--ink-secondary)]">
                 <span className="tabular-nums">
-                  Período: {active.weekStart} a {active.weekEnd}
+                  Período: {formatDate(active.weekStart)} a{" "}
+                  {formatDate(active.weekEnd)}
                 </span>
                 <span className="tabular-nums">
-                  Gerado em{" "}
-                  {new Date(active.createdAt).toLocaleDateString("pt-BR")}
+                  Gerado em {formatDate(active.createdAt)}
                 </span>
               </div>
               <div className="text-sm leading-relaxed text-[var(--ink-primary)]">

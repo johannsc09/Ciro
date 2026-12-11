@@ -14,6 +14,7 @@ import {
   formatDurationLabel,
   ROUTINE_COLOR_META,
 } from "@/lib/routine/helpers";
+import { useFormatters } from "@/hooks/useFormatters";
 import type { RoutineBlock } from "@/types/domain";
 
 interface RoutineBlockCardProps {
@@ -39,6 +40,7 @@ export function RoutineBlockCard({
   onEdit,
   onSaveNotes,
 }: RoutineBlockCardProps) {
+  const { formatTimeRange } = useFormatters();
   const [expanded, setExpanded] = useState(false);
   const [notesDraft, setNotesDraft] = useState(block.notes ?? "");
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">(
@@ -164,7 +166,7 @@ export function RoutineBlockCard({
               style={{ color: colorMeta.inkVar }}
               className="text-[11px] font-semibold tabular-nums"
             >
-              {block.startTime} - {block.endTime}
+              {formatTimeRange(block.startTime, block.endTime)}
             </span>
             {!isSplitColumn && (
               <span className="text-[10px] font-medium tabular-nums text-[var(--ink-muted)]">

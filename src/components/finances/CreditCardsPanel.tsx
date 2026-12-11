@@ -20,6 +20,7 @@ import type {
   FinanceScope,
 } from "@/types/domain";
 import { useTony } from "@/context/TonyContext";
+import { useFormatters } from "@/hooks/useFormatters";
 import { CollapsibleCreatePanel } from "@/components/ui/CollapsibleCreatePanel";
 import { EditorModal } from "@/components/ui/EditorModal";
 import {
@@ -29,13 +30,6 @@ import {
   getInvoiceStatus,
   type InstallmentInterestMode,
 } from "@/lib/finances/card-math";
-
-function formatBRL(v: number) {
-  return new Intl.NumberFormat("pt-BR", {
-    style: "currency",
-    currency: "BRL",
-  }).format(v);
-}
 
 function todayDateKeyBR(): string {
   return new Date().toLocaleDateString("en-CA", {
@@ -117,6 +111,7 @@ export function CreditCardsPanel({
     saveCreditCardOptimistic,
     saveCardInvoiceOptimistic,
   } = useTony();
+  const { formatCurrency: formatBRL } = useFormatters();
 
   const doRefresh = onRefresh ?? refresh;
   const todayKey = useMemo(() => todayDateKeyBR(), []);

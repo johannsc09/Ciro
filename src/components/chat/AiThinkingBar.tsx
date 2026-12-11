@@ -135,7 +135,7 @@ function buildSteps(ctx: PendingChatContext | null): string[] {
     );
 
   const isRoutine =
-    /\b(rotina|bloco|blocos|janela livre|horario livre|horarios livres|agenda da semana|minha semana|observac\w* do bloco|anotado no bloco)\b/.test(
+    /\b(rotina|bloco|blocos|calendario|aniversario|evento|eventos|quebrar a rotina|janela livre|horario livre|horarios livres|agenda da semana|minha semana|observac\w* do bloco|anotado no bloco)\b/.test(
       norm
     );
 

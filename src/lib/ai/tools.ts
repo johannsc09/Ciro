@@ -4,6 +4,7 @@ import type { FunctionDeclaration } from "@google/genai";
 import type { ToolActionCard } from "@/types/domain";
 import {
   clearModuleRecords,
+  createCalendarEvent,
   createCardInvoiceItems,
   createCreditCard,
   createHabit,
@@ -293,30 +294,82 @@ const TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: "create_task",
-    description: "Cria uma nova tarefa com prioridade e prazo opcional.",
+    description:
+      "Cria uma nova tarefa com prioridade, prazo, horário opcional na grade do Calendário e flag opcional is_routine_breaker (2x pontos quando o usuário pedir para quebrar a rotina repetitiva).",
     parameters: {
       type: "object",
       properties: {
         title: { type: "string" },
         description: { type: "string" },
         priority: { type: "string", enum: ["low", "medium", "high"] },
-        status: { type: "string", enum: ["todo", "in_progress", "done"] },
-        due_date: { type: "string", description: "YYYY-MM-DD" },
+        status: {
+          type: "string",
+          enum: ["todo", "in_progress", "done", "not_done"],
+        },
+        due_date: { type: "string", description: "Data YYYY-MM-DD" },
+        start_time: {
+          type: "string",
+          description: "Horário opcional de início HH:MM (ex: '15:00').",
+        },
+        end_time: {
+          type: "string",
+          description: "Horário opcional de término HH:MM (ex: '16:00').",
+        },
+        is_routine_breaker: {
+          type: "boolean",
+          description:
+            "Use true quando criar uma atividade sugerida para quebrar a rotina repetitiva (vale 2x pontos, até 1 por dia).",
+        },
       },
       required: ["title"],
     },
   },
   {
     name: "update_task_status",
-    description: "Atualiza o status de uma tarefa existente (ex: marcar como concluída).",
+    description:
+      "Atualiza o status de uma tarefa existente (ex: marcar como concluída ou não concluída com observação).",
     parameters: {
       type: "object",
       properties: {
         task_id: { type: "string" },
         title_query: { type: "string" },
-        status: { type: "string", enum: ["todo", "in_progress", "done"] },
+        status: {
+          type: "string",
+          enum: ["todo", "in_progress", "done", "not_done"],
+        },
+        status_note: {
+          type: "string",
+          description:
+            "Observação ou motivo opcional (especialmente ao marcar como not_done / não concluída).",
+        },
       },
       required: ["status"],
+    },
+  },
+  {
+    name: "create_calendar_event",
+    description:
+      "Cria um Evento pontual (em qualquer data/mês, com horário ou dia inteiro) ou um Aniversário (repete automaticamente todo ano naquela data) no Calendário Unificado.",
+    parameters: {
+      type: "object",
+      properties: {
+        kind: {
+          type: "string",
+          enum: ["event", "birthday"],
+          description: "'event' para evento pontual ou 'birthday' para aniversário anual.",
+        },
+        title: { type: "string", description: "Título do evento ou nome do aniversário." },
+        event_date: { type: "string", description: "Data no formato YYYY-MM-DD." },
+        start_time: { type: "string", description: "Horário de início HH:MM (opcional para dia inteiro/aniversário)." },
+        end_time: { type: "string", description: "Horário de término HH:MM (opcional)." },
+        all_day: { type: "boolean", description: "true para evento de dia inteiro." },
+        color_variant: {
+          type: "string",
+          enum: ["peach", "sage", "slate", "amber", "lavender", "neutral"],
+        },
+        notes: { type: "string", description: "Observações ou ideia de presente (opcional)." },
+      },
+      required: ["kind", "title", "event_date"],
     },
   },
   {
@@ -1006,14 +1059,31 @@ const createTaskSchema = z.object({
   title: z.string().min(1),
   description: z.string().default(""),
   priority: z.enum(["low", "medium", "high"]).default("medium"),
-  status: z.enum(["todo", "in_progress", "done"]).default("todo"),
+  status: z.enum(["todo", "in_progress", "done", "not_done"]).default("todo"),
   due_date: z.string().nullable().optional(),
+  start_time: z.string().nullable().optional(),
+  end_time: z.string().nullable().optional(),
+  is_routine_breaker: z.boolean().default(false),
 });
 
 const updateTaskSchema = z.object({
   task_id: z.string().optional(),
   title_query: z.string().optional(),
-  status: z.enum(["todo", "in_progress", "done"]),
+  status: z.enum(["todo", "in_progress", "done", "not_done"]),
+  status_note: z.string().nullable().optional(),
+});
+
+const createCalendarEventSchema = z.object({
+  kind: z.enum(["event", "birthday"]).default("event"),
+  title: z.string().min(1),
+  event_date: z.string().min(8),
+  start_time: z.string().nullable().optional(),
+  end_time: z.string().nullable().optional(),
+  all_day: z.boolean().optional(),
+  color_variant: z
+    .enum(["peach", "sage", "slate", "amber", "lavender", "neutral"])
+    .optional(),
+  notes: z.string().nullable().optional(),
 });
 
 const reminderSchema = z.object({
@@ -1847,12 +1917,23 @@ export async function executeTool(
           },
         };
       }
+      const cleanStart =
+        parsed.start_time && isValidTimeHHMM(parsed.start_time)
+          ? normalizeTimeHHMM(parsed.start_time)
+          : null;
+      const cleanEnd =
+        parsed.end_time && isValidTimeHHMM(parsed.end_time)
+          ? normalizeTimeHHMM(parsed.end_time)
+          : null;
       const task = await createTask(userId, {
         title: parsed.title,
         description: parsed.description,
         priority: parsed.priority,
         status: parsed.status,
         dueDate: parsed.due_date ?? null,
+        startTime: cleanStart,
+        endTime: cleanEnd,
+        isRoutineBreaker: parsed.is_routine_breaker,
       });
       overview.tasks.unshift(task);
       return {
@@ -1862,8 +1943,12 @@ export async function executeTool(
           toolName: name,
           module: "tasks",
           title: `Tarefa: ${task.title}`,
-          subtitle: task.dueDate ? `Prazo: ${task.dueDate}` : "Sem prazo definido",
-          badge: `Prioridade ${priorityLabels[task.priority] ?? task.priority}`,
+          subtitle: task.dueDate
+            ? `Data: ${task.dueDate}${cleanStart ? ` · ${cleanStart}${cleanEnd ? `-${cleanEnd}` : ""}` : ""}`
+            : "Sem prazo definido",
+          badge: task.isRoutineBreaker
+            ? "Quebra 2x pts"
+            : `Prioridade ${priorityLabels[task.priority] ?? task.priority}`,
           entityType: "task",
           entityId: task.id,
         },
@@ -1876,12 +1961,16 @@ export async function executeTool(
       if (parsed.task_id) {
         updated = await updateTask(userId, parsed.task_id, {
           status: parsed.status,
+          ...(parsed.status_note !== undefined
+            ? { statusNote: parsed.status_note }
+            : {}),
         });
       } else if (parsed.title_query) {
         updated = await findAndUpdateTaskByTitle(
           userId,
           parsed.title_query,
-          parsed.status
+          parsed.status,
+          parsed.status_note
         );
       }
       if (!updated) {
@@ -1890,9 +1979,11 @@ export async function executeTool(
       const statusLabel =
         updated.status === "done"
           ? "Concluída"
-          : updated.status === "in_progress"
-            ? "Em andamento"
-            : "A fazer";
+          : updated.status === "not_done"
+            ? "Não concluída"
+            : updated.status === "in_progress"
+              ? "Em andamento"
+              : "A fazer";
       return {
         result: { ok: true, task: updated },
         actionCard: {
@@ -1900,10 +1991,82 @@ export async function executeTool(
           toolName: name,
           module: "tasks",
           title: `Tarefa atualizada: ${updated.title}`,
-          subtitle: `Status alterado para ${statusLabel}`,
+          subtitle: updated.statusNote
+            ? `${statusLabel} · ${updated.statusNote.slice(0, 60)}`
+            : `Status alterado para ${statusLabel}`,
           badge: statusLabel,
           entityType: "task",
           entityId: updated.id,
+        },
+      };
+    }
+
+    case "create_calendar_event": {
+      const parsed = createCalendarEventSchema.parse(rawArgs);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(parsed.event_date)) {
+        return {
+          result: {
+            ok: false,
+            error: "Data inválida. Use YYYY-MM-DD.",
+          },
+        };
+      }
+      const overview = await loadOverview();
+      const normTitle = normalizeDedupeText(parsed.title);
+      const duplicate = (overview.calendarEvents ?? []).find(
+        (e) =>
+          e.kind === parsed.kind &&
+          e.eventDate === parsed.event_date &&
+          normalizeDedupeText(e.title) === normTitle
+      );
+      if (duplicate) {
+        return {
+          result: {
+            ok: true,
+            duplicate: true,
+            event: duplicate,
+            message: "Esse item já está cadastrado no calendário nessa data.",
+          },
+        };
+      }
+      const startTime =
+        parsed.start_time && isValidTimeHHMM(parsed.start_time)
+          ? normalizeTimeHHMM(parsed.start_time)
+          : null;
+      const endTime =
+        parsed.end_time && isValidTimeHHMM(parsed.end_time)
+          ? normalizeTimeHHMM(parsed.end_time)
+          : null;
+      const created = await createCalendarEvent(userId, {
+        kind: parsed.kind,
+        title: parsed.title,
+        eventDate: parsed.event_date,
+        startTime,
+        endTime,
+        allDay:
+          parsed.kind === "birthday"
+            ? true
+            : Boolean(parsed.all_day ?? !startTime),
+        colorVariant: parsed.color_variant as RoutineColorVariant | undefined,
+        notes: parsed.notes ?? null,
+      });
+      invalidateOverviewCache();
+      return {
+        result: { ok: true, event: created },
+        actionCard: {
+          id: crypto.randomUUID(),
+          toolName: name,
+          module: "tasks",
+          title:
+            created.kind === "birthday"
+              ? `Aniversário: ${created.title}`
+              : `Evento: ${created.title}`,
+          subtitle: created.allDay
+            ? `${created.eventDate} · ${created.kind === "birthday" ? "Anual" : "Dia inteiro"}`
+            : `${created.eventDate} · ${created.startTime ?? ""} - ${created.endTime ?? ""}`,
+          badge: created.kind === "birthday" ? "Aniversário" : "Calendário",
+          entityType: "calendar_event",
+          entityId: created.id,
         },
       };
     }
@@ -3955,6 +4118,7 @@ export async function executeTool(
           todayLogs: (overview.routineBlockLogs ?? []).filter(
             (l) => l.date === nowInfo.dateKey
           ),
+          calendarEvents: overview.calendarEvents ?? [],
         };
       }
       if (mod === "all" || mod === "reminders") {

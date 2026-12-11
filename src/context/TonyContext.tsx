@@ -15,6 +15,7 @@ import {
   subscribeBrowserToWebPush,
 } from "@/lib/notifications";
 import type {
+  CalendarEvent,
   CardInvoice,
   ChatMessage,
   CosmeticId,
@@ -79,7 +80,8 @@ export type DeletableEntity =
   | { type: "journal"; item: JournalEntry }
   | { type: "resolution_node"; item: ResolutionNode }
   | { type: "reward"; item: UserReward }
-  | { type: "routine_block"; item: RoutineBlock };
+  | { type: "routine_block"; item: RoutineBlock }
+  | { type: "calendar_event"; item: CalendarEvent };
 
 interface SendChatOptions {
   text?: string;
@@ -100,7 +102,7 @@ export interface FailedChatMessage {
 
 export type FinanceSubTab = "overview" | "tx" | "bills" | "cards" | "goals";
 export type RewardsSubTab = "rewards" | "inventory" | "milestones";
-export type TasksSubTab = "list" | "kanban" | "calendar" | "routine";
+export type TasksSubTab = "calendar" | "list" | "kanban";
 
 interface TonyContextValue {
   data: OverviewPayload | null;
@@ -158,7 +160,12 @@ interface TonyContextValue {
   undoActionCard: (card: ToolActionCard) => Promise<void>;
   toggleHabitOptimistic: (habitId: string, dateKey?: string) => Promise<void>;
   toggleReminderOptimistic: (reminderId: string, completed: boolean) => Promise<void>;
-  setTaskStatusOptimistic: (taskId: string, status: TaskStatus) => Promise<void>;
+  setTaskStatusOptimistic: (
+    taskId: string,
+    status: TaskStatus,
+    statusNote?: string | null
+  ) => Promise<void>;
+  archiveTasksOptimistic: (taskIds: string[], archived?: boolean) => Promise<void>;
   toggleBillPaymentOptimistic: (
     subscriptionId: string,
     monthKey: string,
@@ -353,7 +360,7 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
   const [activeTab, setActiveTab] = useState<NavTab>("now");
   const [financeSubTab, setFinanceSubTab] = useState<FinanceSubTab>("overview");
   const [rewardsSubTab, setRewardsSubTab] = useState<RewardsSubTab>("rewards");
-  const [tasksSubTab, setTasksSubTab] = useState<TasksSubTab>("kanban");
+  const [tasksSubTab, setTasksSubTab] = useState<TasksSubTab>("calendar");
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [dueToast, setDueToast] = useState<ReminderItem | null>(null);
   const [rewardToast, setRewardToast] = useState<RewardToastItem | null>(null);
@@ -393,7 +400,7 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
     setActiveTab("rewards");
   }, []);
 
-  const openTasksTab = useCallback((subTab: TasksSubTab = "kanban") => {
+  const openTasksTab = useCallback((subTab: TasksSubTab = "calendar") => {
     setTasksSubTab(subTab);
     setActiveTab("tasks");
   }, []);
@@ -1198,7 +1205,11 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
   );
 
   const setTaskStatusOptimistic = useCallback(
-    async (taskId: string, status: TaskStatus) => {
+    async (
+      taskId: string,
+      status: TaskStatus,
+      statusNote?: string | null
+    ) => {
       const prevSnapshot = data;
       const targetTask = data?.tasks.find((t) => t.id === taskId);
       const wasDone = targetTask?.status === "done";
@@ -1225,13 +1236,21 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
           : wasDone && !willBeDone
             ? -(existingTaskEvent?.points ?? 0)
             : 0;
+      const nowIso = new Date().toISOString();
 
       setData((prev) =>
         prev
           ? {
               ...prev,
               tasks: prev.tasks.map((t) =>
-                t.id === taskId ? { ...t, status } : t
+                t.id === taskId
+                  ? {
+                      ...t,
+                      status,
+                      updatedAt: nowIso,
+                      ...(statusNote !== undefined ? { statusNote } : {}),
+                    }
+                  : t
               ),
               rewards:
                 prev.rewards && pointsDelta !== 0
@@ -1255,8 +1274,10 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
           showRewardToast({
             pointsDelta,
             title: targetTask.title,
-            subtitle: "Tarefa concluída.",
-            kind: "points",
+            subtitle: awardCheck?.doubled
+              ? "Quebra de Rotina concluída! Pontos em dobro (2x)."
+              : "Tarefa concluída.",
+            kind: awardCheck?.doubled ? "milestone" : "points",
           });
         } else if (awardCheck?.reason === "daily_cap") {
           showRewardToast({
@@ -1276,10 +1297,14 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
       }
 
       try {
+        const bodyPayload: Record<string, unknown> = { status };
+        if (statusNote !== undefined) {
+          bodyPayload.statusNote = statusNote;
+        }
         const res = await fetch(`/api/tasks/${taskId}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ status }),
+          body: JSON.stringify(bodyPayload),
         });
         if (!res.ok) throw new Error("Falha ao atualizar tarefa");
         if (wasDone !== willBeDone) {
@@ -1290,6 +1315,36 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
       }
     },
     [data, refreshRewards, showRewardToast]
+  );
+
+  const archiveTasksOptimistic = useCallback(
+    async (taskIds: string[], archived = true) => {
+      if (taskIds.length === 0) return;
+      const prevSnapshot = data;
+      const idSet = new Set(taskIds);
+      const nowIso = new Date().toISOString();
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              tasks: prev.tasks.map((t) =>
+                idSet.has(t.id) ? { ...t, archived, updatedAt: nowIso } : t
+              ),
+            }
+          : prev
+      );
+      try {
+        const res = await fetch("/api/tasks/organize", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ taskIds, archived }),
+        });
+        if (!res.ok) throw new Error("Falha ao arquivar");
+      } catch {
+        if (prevSnapshot) setData(prevSnapshot);
+      }
+    },
+    [data]
   );
 
   const toggleBillPaymentOptimistic = useCallback(
@@ -2129,6 +2184,45 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
           await fetch(`/api/routine/${id}`, { method: "DELETE" });
           break;
         }
+        case "calendar_event": {
+          const ev = target.item;
+          setData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  calendarEvents: (prev.calendarEvents ?? []).filter(
+                    (x) => x.id !== id
+                  ),
+                }
+              : prev
+          );
+          setUndoToast({
+            id: toastId,
+            label:
+              ev.kind === "birthday"
+                ? `Aniversário removido: ${ev.title}`
+                : `Evento removido: ${ev.title}`,
+            onUndo: async () => {
+              await fetch("/api/calendar", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  kind: ev.kind,
+                  title: ev.title,
+                  eventDate: ev.eventDate,
+                  startTime: ev.startTime ?? null,
+                  endTime: ev.endTime ?? null,
+                  allDay: ev.allDay,
+                  colorVariant: ev.colorVariant,
+                  notes: ev.notes ?? null,
+                }),
+              });
+              await refresh();
+            },
+          });
+          await fetch(`/api/calendar/${id}`, { method: "DELETE" });
+          break;
+        }
       }
     },
     [refresh, refreshRewards]
@@ -2143,6 +2237,7 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
         subscription: `/api/subscriptions/${card.entityId}`,
         credit_card: `/api/cards/${card.entityId}`,
         task: `/api/tasks/${card.entityId}`,
+        calendar_event: `/api/calendar/${card.entityId}`,
         routine_block: `/api/routine/${card.entityId}`,
         reminder: `/api/reminders/${card.entityId}`,
         habit: `/api/habits/${card.entityId}`,
@@ -2257,6 +2352,7 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
       data.savingsGoals.length > 0 ||
       data.creditCards.length > 0 ||
       data.tasks.length > 0 ||
+      (data.calendarEvents?.length ?? 0) > 0 ||
       (data.routineBlocks?.length ?? 0) > 0 ||
       data.reminders.length > 0 ||
       data.habits.length > 0 ||
@@ -2400,6 +2496,7 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
         toggleHabitOptimistic,
         toggleReminderOptimistic,
         setTaskStatusOptimistic,
+        archiveTasksOptimistic,
         toggleBillPaymentOptimistic,
         saveCreditCardOptimistic,
         saveCardInvoiceOptimistic,

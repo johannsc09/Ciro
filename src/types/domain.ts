@@ -14,8 +14,16 @@ export type NavTab =
 export type FinanceScope = "personal" | "business";
 export type TransactionType = "income" | "expense";
 export type SubscriptionKind = "fixed" | "budget";
-export type TaskStatus = "todo" | "in_progress" | "done";
+export type TaskStatus = "todo" | "in_progress" | "done" | "not_done";
 export type TaskPriority = "low" | "medium" | "high";
+export type DateFormatPref =
+  | "DD-MM-YYYY"
+  | "DD/MM/YYYY"
+  | "MM/DD/YYYY"
+  | "YYYY-MM-DD";
+export type TimeFormatPref = "24h" | "12h";
+export type CurrencyCodePref = "BRL" | "USD" | "EUR" | "GBP";
+export type CalendarEventKind = "event" | "birthday";
 export type RoutineColorVariant =
   | "peach"
   | "sage"
@@ -59,6 +67,11 @@ export interface UserProfile {
   equippedCosmetics?: EquippedCosmetics;
   onboardingCompleted?: boolean;
   focusModules?: FocusModule[] | null;
+  dateFormat?: DateFormatPref;
+  timeFormat?: TimeFormatPref;
+  currencyCode?: CurrencyCodePref;
+  hideZeroCents?: boolean;
+  autoArchiveTasks?: boolean;
 }
 
 export interface ToolActionCard {
@@ -76,6 +89,7 @@ export interface ToolActionCard {
     | "resolution_board"
     | "resolution_node"
     | "task"
+    | "calendar_event"
     | "routine_block"
     | "routine_block_log"
     | "reminder"
@@ -221,6 +235,28 @@ export interface TaskItem {
   status: TaskStatus;
   priority: TaskPriority;
   dueDate?: string | null;
+  startTime?: string | null; // HH:MM
+  endTime?: string | null; // HH:MM
+  statusNote?: string | null;
+  archived?: boolean;
+  isRoutineBreaker?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CalendarEvent {
+  id: string;
+  userId: string;
+  kind: CalendarEventKind;
+  title: string;
+  eventDate: string; // YYYY-MM-DD
+  startTime?: string | null; // HH:MM
+  endTime?: string | null; // HH:MM
+  allDay: boolean;
+  colorVariant: RoutineColorVariant;
+  notes?: string | null;
+  completed: boolean;
+  pointsAwarded: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -503,6 +539,7 @@ export interface OverviewPayload {
   cardInvoiceItems: CardInvoiceItem[];
   habits: HabitWithStats[];
   tasks: TaskItem[];
+  calendarEvents: CalendarEvent[];
   routineBlocks: RoutineBlock[];
   routineBlockLogs: RoutineBlockLog[];
   reminders: ReminderItem[];

@@ -24,12 +24,13 @@ export async function POST() {
   }
 
   try {
-    const { profile, habits, routineBlocks, todayRoutineLogs } =
+    const { profile, habits, routineBlocks, todayRoutineLogs, calendarEvents } =
       await getPromptContext(auth.session.userId);
 
     const systemInstruction = `${buildTonySystemPrompt(profile, habits, {
       blocks: routineBlocks,
       todayLogs: todayRoutineLogs,
+      calendarEvents,
     })}
 
 MODO VOZ EM TEMPO REAL:

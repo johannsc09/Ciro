@@ -415,9 +415,10 @@ export function VoiceLiveOverlay() {
                     onClick={() => {
                       if (
                         act.entityType === "routine_block" ||
-                        act.entityType === "routine_block_log"
+                        act.entityType === "routine_block_log" ||
+                        act.entityType === "calendar_event"
                       ) {
-                        openTasksTab("routine");
+                        openTasksTab("calendar");
                       } else {
                         setActiveTab(act.module);
                       }

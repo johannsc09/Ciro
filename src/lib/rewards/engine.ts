@@ -130,6 +130,10 @@ export function buildRoutineDayBonusSourceKey(dateKey: string): string {
   return `routine_day_bonus:${dateKey}`;
 }
 
+export function buildCalendarEventSourceKey(eventId: string): string {
+  return `calendar_event:${eventId}`;
+}
+
 export function buildResolutionSourceKey(nodeId: string): string {
   return `resolution_node:${nodeId}`;
 }
@@ -224,26 +228,53 @@ export function getTaskDailyPointsUsed(
   return total;
 }
 
+export function hasRoutineBreakerBonusToday(
+  existingEvents: RewardEvent[],
+  dateKey: string,
+  excludeSourceKey?: string
+): boolean {
+  return existingEvents.some(
+    (ev) =>
+      ev.sourceType === "task" &&
+      ev.occurredDate === dateKey &&
+      (!excludeSourceKey || ev.sourceKey !== excludeSourceKey) &&
+      ev.title.startsWith("Quebra de Rotina:")
+  );
+}
+
 export function computeAwardableTaskPoints(
-  task: Pick<TaskItem, "id" | "priority" | "createdAt" | "updatedAt">,
+  task: Pick<
+    TaskItem,
+    "id" | "priority" | "createdAt" | "updatedAt" | "isRoutineBreaker"
+  >,
   existingEvents: RewardEvent[],
   dateKey = toSaoPauloDateKey(task.updatedAt || task.createdAt),
   referenceNowMs?: number
-): { points: number; reason?: "immature" | "daily_cap" } {
+): { points: number; doubled?: boolean; reason?: "immature" | "daily_cap" } {
+  const sourceKey = buildTaskSourceKey(task.id);
+  const singlePoints = pointsForTask(task.priority);
+
+  // Tarefa "Quebra de Rotina" (sugerida pela IA) vale 2x pontos, limite de 1 bonificada por dia
+  if (task.isRoutineBreaker) {
+    const alreadyGot2xToday = hasRoutineBreakerBonusToday(
+      existingEvents,
+      dateKey,
+      sourceKey
+    );
+    if (!alreadyGot2xToday) {
+      return { points: singlePoints * 2, doubled: true };
+    }
+  }
+
   if (!isTaskMatureForRewards(task, referenceNowMs)) {
     return { points: 0, reason: "immature" };
   }
-  const base = pointsForTask(task.priority);
-  const used = getTaskDailyPointsUsed(
-    existingEvents,
-    dateKey,
-    buildTaskSourceKey(task.id)
-  );
+  const used = getTaskDailyPointsUsed(existingEvents, dateKey, sourceKey);
   const remaining = Math.max(0, ANTI_FARM_RULES.dailyTaskPointsCap - used);
   if (remaining <= 0) {
     return { points: 0, reason: "daily_cap" };
   }
-  return { points: Math.min(base, remaining) };
+  return { points: Math.min(singlePoints, remaining), doubled: false };
 }
 
 export function isResolutionNodeSubstantive(

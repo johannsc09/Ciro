@@ -16,7 +16,6 @@ import type {
   RoutineBlockLog,
   RoutineColorVariant,
   RoutineDayOfWeek,
-  TaskItem,
 } from "@/types/domain";
 
 export interface CreateRoutineBlocksPayload {
@@ -43,13 +42,6 @@ export interface UpdateRoutineBlockPayload {
 
 export interface RoutineMutationResult {
   ok: boolean;
-  error?: string;
-}
-
-export interface SendRoutineToListResult {
-  ok: boolean;
-  createdCount: number;
-  skippedCount: number;
   error?: string;
 }
 
@@ -517,54 +509,6 @@ export function useRoutine() {
     ]
   );
 
-  const sendDayToTaskList = useCallback(
-    async (
-      dayOfWeek: RoutineDayOfWeek,
-      dateKey: string
-    ): Promise<SendRoutineToListResult> => {
-      try {
-        const res = await fetch("/api/routine/sync-tasks", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ dayOfWeek, date: dateKey }),
-        });
-        const body = (await res.json()) as {
-          createdTasks?: TaskItem[];
-          skippedCount?: number;
-          error?: string;
-        };
-        if (!res.ok) {
-          throw new Error(
-            body.error || "Não foi possível enviar os blocos para a Lista."
-          );
-        }
-        const created = body.createdTasks ?? [];
-        if (created.length > 0) {
-          patchData((prev) => ({
-            ...prev,
-            tasks: [...created, ...prev.tasks],
-          }));
-        }
-        return {
-          ok: true,
-          createdCount: created.length,
-          skippedCount: body.skippedCount ?? 0,
-        };
-      } catch (err) {
-        return {
-          ok: false,
-          createdCount: 0,
-          skippedCount: 0,
-          error:
-            err instanceof Error
-              ? err.message
-              : "Não foi possível enviar os blocos para a Lista.",
-        };
-      }
-    },
-    [patchData]
-  );
-
   const deleteBlock = useCallback(
     async (block: RoutineBlock) => {
       await deleteWithUndo({ type: "routine_block", item: block });
@@ -584,7 +528,6 @@ export function useRoutine() {
     createBlocks,
     updateBlock,
     toggleBlockCompletion,
-    sendDayToTaskList,
     deleteBlock,
   };
 }

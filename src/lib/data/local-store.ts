@@ -3,6 +3,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import type {
   BillPayment,
+  CalendarEvent,
   CardInvoice,
   CardInvoiceItem,
   ChatMessage,
@@ -43,6 +44,7 @@ export interface LocalStoreData {
   habits: Habit[];
   habitLogs: HabitLog[];
   tasks: TaskItem[];
+  calendarEvents?: CalendarEvent[];
   routineBlocks?: RoutineBlock[];
   routineBlockLogs?: RoutineBlockLog[];
   reminders: ReminderItem[];
@@ -114,6 +116,11 @@ export function createSeedData(userId = LOCAL_DEMO_USER_ID): LocalStoreData {
       dailyBriefingDate: null,
       dailyBriefingText: null,
       equippedCosmetics: {},
+      dateFormat: "DD-MM-YYYY",
+      timeFormat: "24h",
+      currencyCode: "BRL",
+      hideZeroCents: false,
+      autoArchiveTasks: true,
     },
     messages: [
       {
@@ -538,6 +545,7 @@ export function createSeedData(userId = LOCAL_DEMO_USER_ID): LocalStoreData {
     rewardEvents: [],
     rewardRedemptions: [],
     userCosmetics: [],
+    calendarEvents: [],
     routineBlocks: [],
     routineBlockLogs: [],
   };
@@ -579,6 +587,7 @@ export function readLocalStore(): LocalStoreData {
       rewardEvents: parsed.rewardEvents ?? [],
       rewardRedemptions: parsed.rewardRedemptions ?? [],
       userCosmetics: parsed.userCosmetics ?? [],
+      calendarEvents: parsed.calendarEvents ?? [],
       routineBlocks: parsed.routineBlocks ?? [],
       routineBlockLogs: parsed.routineBlockLogs ?? [],
     };

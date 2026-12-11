@@ -1,11 +1,13 @@
 import type {
   AiTone,
+  CalendarEvent,
   HabitWithStats,
   RoutineBlock,
   RoutineBlockLog,
   RoutineDayOfWeek,
   UserProfile,
 } from "@/types/domain";
+import { formatDateByPref, resolveFormatPrefs } from "@/lib/formatters";
 import {
   buildDayTimelineSegments,
   formatDurationLabel,
@@ -26,6 +28,7 @@ const TONE_INSTRUCTIONS: Record<AiTone, string> = {
 export interface RoutinePromptContext {
   blocks: RoutineBlock[];
   todayLogs: RoutineBlockLog[];
+  calendarEvents?: CalendarEvent[];
 }
 
 export function formatMemoryPromptSection(profile?: UserProfile): string {
@@ -70,17 +73,15 @@ function formatDayFreeWindows(dayBlocks: RoutineBlock[]): string {
 
 export function formatRoutinePromptSection(
   routine?: RoutinePromptContext,
-  now: Date = new Date()
+  now: Date = new Date(),
+  dateFormat = resolveFormatPrefs().dateFormat
 ): string {
   const info = getSaoPauloNowInfo(now);
   const todayDay = info.dayOfWeek;
   const tomorrowDay = ((todayDay + 1) % 7) as RoutineDayOfWeek;
   const blocks = routine?.blocks ?? [];
   const todayLogs = routine?.todayLogs ?? [];
-
-  if (blocks.length === 0) {
-    return `ROTINA SEMANAL DO USUÁRIO (Hoje: ${ROUTINE_DAYS[todayDay].full}, dia=${todayDay}; Amanhã: ${ROUTINE_DAYS[tomorrowDay].full}, dia=${tomorrowDay}):\nNenhum bloco de rotina cadastrado ainda.`;
-  }
+  const calendarEvents = routine?.calendarEvents ?? [];
 
   const completedTodaySet = new Set(
     todayLogs
@@ -89,50 +90,81 @@ export function formatRoutinePromptSection(
   );
 
   const lines: string[] = [
-    `ROTINA SEMANAL DO USUÁRIO (Hoje: ${ROUTINE_DAYS[todayDay].full}, day_of_week=${todayDay}, data=${info.dateKey}, agora=${info.currentTimeLabel}; Amanhã: ${ROUTINE_DAYS[tomorrowDay].full}, day_of_week=${tomorrowDay}):`,
+    `CALENDÁRIO E ROTINA SEMANAL DO USUÁRIO (Hoje: ${ROUTINE_DAYS[todayDay].full}, day_of_week=${todayDay}, data=${formatDateByPref(info.dateKey, dateFormat)} [${info.dateKey}], agora=${info.currentTimeLabel}; Amanhã: ${ROUTINE_DAYS[tomorrowDay].full}, day_of_week=${tomorrowDay}):`,
   ];
 
-  for (const dayMeta of ROUTINE_DAYS) {
-    const dayBlocks = blocks
-      .filter((b) => b.dayOfWeek === dayMeta.day)
-      .sort((a, b) => a.startTime.localeCompare(b.startTime));
+  if (blocks.length === 0) {
+    lines.push("Blocos recorrentes semanais: nenhum cadastrado ainda.");
+  } else {
+    for (const dayMeta of ROUTINE_DAYS) {
+      const dayBlocks = blocks
+        .filter((b) => b.dayOfWeek === dayMeta.day)
+        .sort((a, b) => a.startTime.localeCompare(b.startTime));
 
-    const tag =
-      dayMeta.day === todayDay
-        ? " (HOJE)"
-        : dayMeta.day === tomorrowDay
-          ? " (AMANHÃ)"
-          : "";
-
-    if (dayBlocks.length === 0) {
-      lines.push(`- ${dayMeta.full} [day=${dayMeta.day}]${tag}: sem blocos (livre).`);
-      continue;
-    }
-
-    const items = dayBlocks.map((b) => {
-      const colorLabel =
-        ROUTINE_COLOR_META[b.colorVariant]?.label ?? b.colorVariant;
-      const statusPart =
+      const tag =
         dayMeta.day === todayDay
-          ? completedTodaySet.has(b.id)
-            ? " [CONCLUÍDO HOJE]"
-            : " [PENDENTE HOJE]"
+          ? " (HOJE)"
+          : dayMeta.day === tomorrowDay
+            ? " (AMANHÃ)"
+            : "";
+
+      if (dayBlocks.length === 0) {
+        lines.push(`- ${dayMeta.full} [day=${dayMeta.day}]${tag}: sem blocos recorrentes (livre).`);
+        continue;
+      }
+
+      const items = dayBlocks.map((b) => {
+        const colorLabel =
+          ROUTINE_COLOR_META[b.colorVariant]?.label ?? b.colorVariant;
+        const statusPart =
+          dayMeta.day === todayDay
+            ? completedTodaySet.has(b.id)
+              ? " [CONCLUÍDO HOJE]"
+              : " [PENDENTE HOJE]"
+            : "";
+        const notesClean = b.notes?.trim()
+          ? ` | obs: "${b.notes.trim().replace(/\s+/g, " ").slice(0, 180)}"`
           : "";
-      const notesClean = b.notes?.trim()
-        ? ` | obs: "${b.notes.trim().replace(/\s+/g, " ").slice(0, 180)}"`
-        : "";
-      return `  * [id:${b.id}] ${b.startTime}-${b.endTime} ${b.title} (cor: ${colorLabel})${statusPart}${notesClean}`;
-    });
+        return `  * [id:${b.id}] ${b.startTime}-${b.endTime} ${b.title} (cor: ${colorLabel})${statusPart}${notesClean}`;
+      });
 
-    const freePart =
-      dayMeta.day === todayDay || dayMeta.day === tomorrowDay
-        ? ` | janelas livres: ${formatDayFreeWindows(dayBlocks)}`
-        : "";
+      const freePart =
+        dayMeta.day === todayDay || dayMeta.day === tomorrowDay
+          ? ` | janelas livres: ${formatDayFreeWindows(dayBlocks)}`
+          : "";
 
-    lines.push(
-      `- ${dayMeta.full} [day=${dayMeta.day}]${tag} (${dayBlocks.length} ${dayBlocks.length === 1 ? "bloco" : "blocos"})${freePart}:`
-    );
-    lines.push(...items);
+      lines.push(
+        `- ${dayMeta.full} [day=${dayMeta.day}]${tag} (${dayBlocks.length} ${dayBlocks.length === 1 ? "bloco" : "blocos"})${freePart}:`
+      );
+      lines.push(...items);
+    }
+  }
+
+  if (calendarEvents.length > 0) {
+    const birthdays = calendarEvents.filter((e) => e.kind === "birthday");
+    const upcomingEvents = calendarEvents
+      .filter((e) => e.kind === "event" && e.eventDate >= info.dateKey)
+      .slice(0, 15);
+    if (upcomingEvents.length > 0) {
+      lines.push("Próximos eventos pontuais no Calendário:");
+      for (const ev of upcomingEvents) {
+        const timePart =
+          ev.allDay || !ev.startTime
+            ? "dia inteiro"
+            : `${ev.startTime}-${ev.endTime ?? ""}`;
+        lines.push(
+          `  * ${formatDateByPref(ev.eventDate, dateFormat)} (${timePart}) ${ev.title}${ev.notes ? ` | obs: "${ev.notes.slice(0, 100)}"` : ""}`
+        );
+      }
+    }
+    if (birthdays.length > 0) {
+      lines.push("Aniversários cadastrados (repetição anual):");
+      for (const b of birthdays.slice(0, 20)) {
+        lines.push(
+          `  * ${b.eventDate.slice(8, 10)}/${b.eventDate.slice(5, 7)}: ${b.title}${b.notes ? ` | obs: "${b.notes.slice(0, 100)}"` : ""}`
+        );
+      }
+    }
   }
 
   return lines.join("\n");
@@ -163,12 +195,18 @@ export function buildTonySystemPrompt(
       : "Nenhum hábito cadastrado ainda";
 
   const calGoal = profile?.dailyCalorieGoal ?? 2100;
+  const formatPrefs = resolveFormatPrefs(profile);
   const memoryBlock = formatMemoryPromptSection(profile);
-  const routineBlock = formatRoutinePromptSection(routine, now);
+  const routineBlock = formatRoutinePromptSection(
+    routine,
+    now,
+    formatPrefs.dateFormat
+  );
 
   return `Você é o Ciro, um assistente pessoal inteligente em Português do Brasil (pt-BR), direto ao ponto, calmo e eficiente.
 
-Data e hora atual (America/Sao_Paulo, -03:00): ${formattedNow} (hoje: ${isoDateToday}).
+Data e hora atual (America/Sao_Paulo, -03:00): ${formattedNow} (hoje: ${formatDateByPref(isoDateToday, formatPrefs.dateFormat)} | ISO: ${isoDateToday}).
+Formatos preferidos do usuário: data ${formatPrefs.dateFormat}, horário ${formatPrefs.timeFormat}, moeda ${formatPrefs.currencyCode}.
 Meta diária de calorias do usuário: ${calGoal} kcal.
 Hábitos ativos: ${habitNames}.
 ${memoryBlock ? `\n${memoryBlock}\n` : ""}
@@ -178,7 +216,7 @@ SUA MISSÃO E ACESSO TOTAL:
 Você tem acesso completo a TODOS os módulos do Ciro App para consultar, criar, registrar, conectar, editar e excluir qualquer item do usuário:
 - Finanças: lançamentos (receitas/despesas pessoais ou do negócio, podendo vincular a estimativas mensais ou metas de economia), contas fixas e estimativas mensais, marcar conta como paga/pendente, cartões de crédito (inclusive com cor e fatura inicial), faturas mensais de cartões, metas de economia (criar, depositar, retirar ou definir saldo) e renda fixa mensal.
 - Resoluções (Mapa Visual): criar quadros (boards), criar Metas Principais com sub-metas conectadas, adicionar novas sub-metas a uma meta ou quadro já existente, conectar quaisquer dois balões com setas, concluir/reabrir metas ou sub-metas, editar e excluir.
-- Tarefas e Rotina Semanal (Tarefas > Rotina): criar tarefas com prioridade, status e prazo; concluir/mover status; consultar blocos da rotina semanal, janelas livres e observações; criar blocos de horário recorrentes (create_routine_block), marcar/desmarcar blocos concluídos no dia com pontuação e sincronismo automático de hábitos/resoluções (toggle_routine_block_completion) e adicionar ou atualizar observações de um bloco (append_routine_block_note).
+- Tarefas e Calendário Unificado (Tarefas > Calendário, Lista e Kanban): criar tarefas com prioridade, prazo, horário opcional (start_time/end_time) e opção is_routine_breaker=true (sugestões de quebra de rotina que dão 2x pontos); concluir, mover status ou marcar como não concluída (not_done) com observação; criar eventos pontuais ou aniversários anuais no calendário (create_calendar_event); criar blocos recorrentes semanais (create_routine_block), marcar/desmarcar blocos concluídos no dia (toggle_routine_block_completion) e atualizar observações (append_routine_block_note).
 - Lembretes: criar lembretes únicos ou recorrentes (diário, semanal, mensal); concluir, editar e excluir.
 - Hábitos: criar hábitos diários ou semanais, marcar ou desmarcar check-in de qualquer dia, editar e excluir.
 - Dieta: registrar refeições por texto, áudio ou foto com calorias/macros e ajustar metas diárias de calorias e macronutrientes.

@@ -1,7 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/api-auth";
 import { updateUserProfile } from "@/lib/data/repository";
-import type { AiTone, FocusModule } from "@/types/domain";
+import {
+  VALID_CURRENCY_CODES,
+  VALID_DATE_FORMATS,
+  VALID_TIME_FORMATS,
+} from "@/lib/formatters";
+import type {
+  AiTone,
+  CurrencyCodePref,
+  DateFormatPref,
+  FocusModule,
+  TimeFormatPref,
+} from "@/types/domain";
 
 const VALID_TONES: AiTone[] = ["direto", "equilibrado", "acolhedor"];
 const VALID_FOCUS_MODULES: Set<FocusModule> = new Set([
@@ -44,6 +55,32 @@ export async function PATCH(req: NextRequest) {
       ? body.onboardingCompleted
       : undefined;
 
+  const parsedDateFormat =
+    typeof body.dateFormat === "string" &&
+    VALID_DATE_FORMATS.includes(body.dateFormat as DateFormatPref)
+      ? (body.dateFormat as DateFormatPref)
+      : undefined;
+
+  const parsedTimeFormat =
+    typeof body.timeFormat === "string" &&
+    VALID_TIME_FORMATS.includes(body.timeFormat as TimeFormatPref)
+      ? (body.timeFormat as TimeFormatPref)
+      : undefined;
+
+  const parsedCurrencyCode =
+    typeof body.currencyCode === "string" &&
+    VALID_CURRENCY_CODES.includes(body.currencyCode as CurrencyCodePref)
+      ? (body.currencyCode as CurrencyCodePref)
+      : undefined;
+
+  const parsedHideZeroCents =
+    typeof body.hideZeroCents === "boolean" ? body.hideZeroCents : undefined;
+
+  const parsedAutoArchiveTasks =
+    typeof body.autoArchiveTasks === "boolean"
+      ? body.autoArchiveTasks
+      : undefined;
+
   try {
     const profile = await updateUserProfile(auth.session.userId, {
       displayName:
@@ -81,6 +118,11 @@ export async function PATCH(req: NextRequest) {
       aiTone: parsedTone,
       onboardingCompleted: parsedOnboarding,
       focusModules: parsedFocusModules,
+      dateFormat: parsedDateFormat,
+      timeFormat: parsedTimeFormat,
+      currencyCode: parsedCurrencyCode,
+      hideZeroCents: parsedHideZeroCents,
+      autoArchiveTasks: parsedAutoArchiveTasks,
     });
     return NextResponse.json(profile);
   } catch (err) {

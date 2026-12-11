@@ -19,6 +19,7 @@ import {
   MessageSquare,
   Moon,
   Search,
+  SlidersHorizontal,
   Sun,
   Undo2,
   User,
@@ -160,6 +161,9 @@ export function AppShell() {
   const [desktopMoreOpen, setDesktopMoreOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
+  const [memoryInitialTab, setMemoryInitialTab] = useState<"memory" | "settings">(
+    "memory"
+  );
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [railInside, setRailInside] = useState(false);
   const [hoveredNavIdx, setHoveredNavIdx] = useState<number | null>(null);
@@ -743,6 +747,7 @@ export function AppShell() {
                       role="menuitem"
                       onClick={() => {
                         setProfileOpen(false);
+                        setMemoryInitialTab("memory");
                         setMemoryOpen(true);
                       }}
                       className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[var(--ink-primary)] transition hover:bg-[var(--bg-surface-hover)]"
@@ -752,6 +757,23 @@ export function AppShell() {
                         className="h-4 w-4 text-[var(--accent)]"
                       />
                       <span>Memória Pessoal do Ciro</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setProfileOpen(false);
+                        setMemoryInitialTab("settings");
+                        setMemoryOpen(true);
+                      }}
+                      className="mt-0.5 flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[var(--ink-primary)] transition hover:bg-[var(--bg-surface-hover)]"
+                    >
+                      <SlidersHorizontal
+                        aria-hidden={true}
+                        className="h-4 w-4 text-[var(--accent)]"
+                      />
+                      <span>Configurações</span>
                     </button>
 
                     <button
@@ -1036,17 +1058,32 @@ export function AppShell() {
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={() => {
-                setMoreOpen(false);
-                setMemoryOpen(true);
-              }}
-              className="mt-4 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-4 text-xs font-semibold text-[var(--ink-primary)]"
-            >
-              <Brain aria-hidden={true} className="h-4 w-4 text-[var(--accent)]" />
-              <span>Memória Pessoal do Ciro</span>
-            </button>
+            <div className="mt-4 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  setMemoryInitialTab("memory");
+                  setMemoryOpen(true);
+                }}
+                className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 text-xs font-semibold text-[var(--ink-primary)]"
+              >
+                <Brain aria-hidden={true} className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                <span className="truncate">Memória</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  setMemoryInitialTab("settings");
+                  setMemoryOpen(true);
+                }}
+                className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 text-xs font-semibold text-[var(--ink-primary)]"
+              >
+                <SlidersHorizontal aria-hidden={true} className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                <span className="truncate">Configurações</span>
+              </button>
+            </div>
 
             {data?.appStatus.storageMode === "supabase" && (
               <button
@@ -1183,6 +1220,7 @@ export function AppShell() {
       {memoryOpen && (
         <CiroMemoryModal
           open={memoryOpen}
+          initialTab={memoryInitialTab}
           onClose={() => {
             setMemoryOpen(false);
             profileTriggerRef.current?.focus();
@@ -1193,7 +1231,10 @@ export function AppShell() {
         <CommandPalette
           open={paletteOpen}
           onClose={() => setPaletteOpen(false)}
-          onOpenMemory={() => setMemoryOpen(true)}
+          onOpenMemory={() => {
+            setMemoryInitialTab("memory");
+            setMemoryOpen(true);
+          }}
         />
       )}
       {voiceOpen && <VoiceLiveOverlay />}

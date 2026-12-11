@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { useTony } from "@/context/TonyContext";
+import { useFormatters } from "@/hooks/useFormatters";
 import { useTheme } from "@/context/ThemeContext";
 import type { NavTab } from "@/types/domain";
 
@@ -41,13 +42,6 @@ function normalizeText(value: string): string {
     .toLowerCase()
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "");
-}
-
-function formatBRL(v: number): string {
-  return new Intl.NumberFormat("pt-BR", {
-    style: "currency",
-    currency: "BRL",
-  }).format(v);
 }
 
 export function CommandPalette({
@@ -73,6 +67,7 @@ function CommandPaletteContent({
   onOpenMemory: () => void;
 }) {
   const { data, setActiveTab, setVoiceOpen, sendChat } = useTony();
+  const { formatCurrency: formatBRL } = useFormatters();
   const { theme, toggleTheme } = useTheme();
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
@@ -314,7 +309,7 @@ function CommandPaletteContent({
     }
 
     return list;
-  }, [query, data, theme, onClose, onOpenMemory, sendChat, setActiveTab, setVoiceOpen, toggleTheme]);
+  }, [query, data, theme, formatBRL, onClose, onOpenMemory, sendChat, setActiveTab, setVoiceOpen, toggleTheme]);
 
   const clampedActiveIdx =
     entries.length === 0 ? 0 : Math.min(activeIdx, entries.length - 1);

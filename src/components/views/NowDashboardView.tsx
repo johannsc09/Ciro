@@ -29,6 +29,7 @@ import {
   X,
 } from "lucide-react";
 import { DEFAULT_FOCUS_MODULES, useTony } from "@/context/TonyContext";
+import { useFormatters } from "@/hooks/useFormatters";
 import { CiroCharacter } from "@/components/ciro/CiroCharacter";
 import { NowRoutineCard } from "@/components/now/NowRoutineCard";
 import { EditorModal } from "@/components/ui/EditorModal";
@@ -46,13 +47,6 @@ function isFirstStepsDismissed(): boolean {
   } catch {
     return false;
   }
-}
-
-function formatBRL(v: number) {
-  return new Intl.NumberFormat("pt-BR", {
-    style: "currency",
-    currency: "BRL",
-  }).format(v);
 }
 
 function getGreeting(): string {
@@ -79,6 +73,7 @@ export function NowDashboardView() {
     effectiveFocusModules,
     updateFocusModules,
   } = useTony();
+  const { formatCurrency: formatBRL, formatDate } = useFormatters();
   const [redeemingPinned, setRedeemingPinned] = useState(false);
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [draftFocusModules, setDraftFocusModules] = useState<FocusModule[]>([]);
@@ -1418,7 +1413,7 @@ export function NowDashboardView() {
                           </div>
                           {t.dueDate && (
                             <div className="text-[11px] tabular-nums text-[var(--ink-muted)]">
-                              Prazo: {t.dueDate}
+                              Prazo: {formatDate(t.dueDate)}
                             </div>
                           )}
                         </div>

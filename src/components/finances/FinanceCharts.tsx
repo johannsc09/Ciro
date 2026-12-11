@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { useFormatters } from "@/hooks/useFormatters";
 
 export interface ChartSeriesPoint {
   label: string;
@@ -23,13 +24,6 @@ const SLICE_COLORS = [
   "#2D7B7B",
 ];
 
-function formatBRL(v: number) {
-  return new Intl.NumberFormat("pt-BR", {
-    style: "currency",
-    currency: "BRL",
-  }).format(v);
-}
-
 export function IncomeExpenseBarChart({
   title,
   subtitle,
@@ -39,6 +33,7 @@ export function IncomeExpenseBarChart({
   subtitle: string;
   points: ChartSeriesPoint[];
 }) {
+  const { formatCurrency: formatBRL } = useFormatters();
   const maxVal = Math.max(
     1,
     ...points.flatMap((p) => [p.income, p.expense])
@@ -103,6 +98,7 @@ export function CategoryDonutChart({
   slices: CategorySlice[];
   totalExpense: number;
 }) {
+  const { formatCurrency: formatBRL } = useFormatters();
   const radius = 52;
   const circumference = 2 * Math.PI * radius;
 

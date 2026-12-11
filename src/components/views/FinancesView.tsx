@@ -21,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { useTony } from "@/context/TonyContext";
+import { useFormatters } from "@/hooks/useFormatters";
 import {
   computeGoalPace,
   formatDeadlineBR,
@@ -60,13 +61,6 @@ const MONTH_SHORT = [
   "Jul", "Ago", "Set", "Out", "Nov", "Dez",
 ];
 
-function formatBRL(v: number) {
-  return new Intl.NumberFormat("pt-BR", {
-    style: "currency",
-    currency: "BRL",
-  }).format(v);
-}
-
 function toDateKeyBR(iso: string): string {
   return new Date(iso).toLocaleDateString("en-CA", {
     timeZone: "America/Sao_Paulo",
@@ -86,6 +80,7 @@ export function FinancesView() {
     toggleBillPaymentOptimistic,
     deleteWithUndo,
   } = useTony();
+  const { formatCurrency: formatBRL } = useFormatters();
 
   const [scopeFilter, setScopeFilter] = useState<"all" | FinanceScope>("all");
   const [periodMode, setPeriodMode] = useState<PeriodMode>("monthly");

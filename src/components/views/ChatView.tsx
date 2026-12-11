@@ -570,9 +570,10 @@ export function ChatView() {
                       const openCardTarget = () => {
                         if (
                           card.entityType === "routine_block" ||
-                          card.entityType === "routine_block_log"
+                          card.entityType === "routine_block_log" ||
+                          card.entityType === "calendar_event"
                         ) {
-                          openTasksTab("routine");
+                          openTasksTab("calendar");
                         } else {
                           setActiveTab(card.module);
                         }

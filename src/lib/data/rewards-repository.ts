@@ -20,6 +20,7 @@ import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { readLocalStore, updateLocalStore } from "./local-store";
 import {
   ANTI_FARM_RULES,
+  buildCalendarEventSourceKey,
   buildHabitLogSourceKey,
   buildMilestoneSourceKey,
   buildModuleUseSourceKey,
@@ -442,10 +443,42 @@ export async function syncTaskReward(
     sourceKey: key,
     sourceType: "task",
     sourceId: task.id,
-    title: `Tarefa: ${task.title}`,
+    title:
+      task.isRoutineBreaker && award.doubled
+        ? `Quebra de Rotina: ${task.title}`
+        : `Tarefa: ${task.title}`,
     points: award.points,
     occurredDate: dateKey,
   });
+}
+
+export async function syncCalendarEventReward(params: {
+  userId: string;
+  eventId: string;
+  title: string;
+  eventDate: string;
+  completed: boolean;
+}): Promise<number> {
+  const key = buildCalendarEventSourceKey(params.eventId);
+  if (!params.completed) {
+    await deleteRewardEventBySourceKey(params.userId, key);
+    return 0;
+  }
+  const todayKey = getTodaySaoPauloKey();
+  if (params.eventDate !== todayKey) {
+    await deleteRewardEventBySourceKey(params.userId, key);
+    return 0;
+  }
+  const pts = REWARD_POINTS.routineBlock;
+  await upsertRewardEvent(params.userId, {
+    sourceKey: key,
+    sourceType: "module_use",
+    sourceId: "routine",
+    title: `Evento: ${params.title}`,
+    points: pts,
+    occurredDate: params.eventDate,
+  });
+  return pts;
 }
 
 export async function syncHabitLogReward(
