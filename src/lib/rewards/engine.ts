@@ -27,6 +27,8 @@ export const REWARD_POINTS = {
     high: 35,
   } satisfies Record<TaskPriority, number>,
   habitCheckin: 15,
+  routineBlock: 10,
+  routineDayCompleteBonus: 25,
   resolutionSub: 40,
   resolutionMain: 120,
   moduleUse: 5,
@@ -47,7 +49,8 @@ export type PresenceModuleKey =
   | "diet"
   | "journal"
   | "reminders"
-  | "chat";
+  | "chat"
+  | "routine";
 
 export const PRESENCE_MODULE_LABELS: Record<PresenceModuleKey, string> = {
   finances: "Finanças",
@@ -55,6 +58,7 @@ export const PRESENCE_MODULE_LABELS: Record<PresenceModuleKey, string> = {
   journal: "Diário",
   reminders: "Lembretes",
   chat: "Conversa com o Ciro",
+  routine: "Rotina",
 };
 
 export const REWARD_COST_TIERS = [
@@ -116,6 +120,14 @@ export function buildTaskSourceKey(taskId: string): string {
 
 export function buildHabitLogSourceKey(habitId: string, dateKey: string): string {
   return `habit_log:${habitId}:${dateKey}`;
+}
+
+export function buildRoutineBlockSourceKey(blockId: string, dateKey: string): string {
+  return `routine_block:${blockId}:${dateKey}`;
+}
+
+export function buildRoutineDayBonusSourceKey(dateKey: string): string {
+  return `routine_day_bonus:${dateKey}`;
 }
 
 export function buildResolutionSourceKey(nodeId: string): string {

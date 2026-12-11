@@ -25,6 +25,8 @@ import {
   buildModuleUseSourceKey,
   buildResolutionSourceKey,
   buildRewardsOverview,
+  buildRoutineBlockSourceKey,
+  buildRoutineDayBonusSourceKey,
   buildTaskSourceKey,
   computeAwardableTaskPoints,
   computeMilestoneMetrics,
@@ -251,6 +253,114 @@ export async function upsertRewardEvent(
   } catch (err) {
     console.warn("[Ciro Rewards] Falha ao salvar evento de pontos:", err);
   }
+}
+
+export async function hasRewardEventBySourceKey(
+  userId: string,
+  sourceKey: string
+): Promise<boolean> {
+  if (isLocalMode(userId)) {
+    const store = readLocalStore();
+    return (store.rewardEvents ?? []).some((e) => e.sourceKey === sourceKey);
+  }
+  try {
+    const supabase = await getDb();
+    const { data } = await supabase
+      .from("reward_events")
+      .select("id")
+      .eq("user_id", userId)
+      .eq("source_key", sourceKey)
+      .maybeSingle();
+    return Boolean(data?.id);
+  } catch {
+    return false;
+  }
+}
+
+export async function getRewardEventPointsBySourceKey(
+  userId: string,
+  sourceKey: string
+): Promise<number> {
+  if (isLocalMode(userId)) {
+    const store = readLocalStore();
+    const found = (store.rewardEvents ?? []).find(
+      (e) => e.sourceKey === sourceKey
+    );
+    return found?.points ?? 0;
+  }
+  try {
+    const supabase = await getDb();
+    const { data } = await supabase
+      .from("reward_events")
+      .select("points")
+      .eq("user_id", userId)
+      .eq("source_key", sourceKey)
+      .maybeSingle();
+    return Number(data?.points ?? 0);
+  } catch {
+    return 0;
+  }
+}
+
+export async function syncRoutineBlockRewardEvent(params: {
+  userId: string;
+  blockId: string;
+  blockTitle: string;
+  dateKey: string;
+  completed: boolean;
+  skipBasePointsBecauseLinkedRewardExists: boolean;
+}): Promise<number> {
+  const key = buildRoutineBlockSourceKey(params.blockId, params.dateKey);
+  if (!params.completed) {
+    await deleteRewardEventBySourceKey(params.userId, key);
+    return 0;
+  }
+
+  // Pontuacao base apenas na data atual e sem duplicar com habito/resolucao vinculado
+  const todayKey = getTodaySaoPauloKey();
+  if (
+    params.dateKey !== todayKey ||
+    params.skipBasePointsBecauseLinkedRewardExists
+  ) {
+    await deleteRewardEventBySourceKey(params.userId, key);
+    return 0;
+  }
+
+  const pts = REWARD_POINTS.routineBlock;
+  await upsertRewardEvent(params.userId, {
+    sourceKey: key,
+    sourceType: "module_use",
+    sourceId: "routine",
+    title: `Rotina: ${params.blockTitle}`,
+    points: pts,
+    occurredDate: params.dateKey,
+  });
+  return pts;
+}
+
+export async function maybeAwardRoutineDailyConsistencyBonus(
+  userId: string,
+  dateKey: string,
+  allDayBlocksCompleted: boolean
+): Promise<number> {
+  if (!allDayBlocksCompleted) return 0;
+  const todayKey = getTodaySaoPauloKey();
+  if (dateKey !== todayKey) return 0;
+
+  const bonusKey = buildRoutineDayBonusSourceKey(dateKey);
+  const alreadyAwarded = await hasRewardEventBySourceKey(userId, bonusKey);
+  if (alreadyAwarded) return 0;
+
+  const bonusPts = REWARD_POINTS.routineDayCompleteBonus;
+  await upsertRewardEvent(userId, {
+    sourceKey: bonusKey,
+    sourceType: "milestone",
+    sourceId: "routine_day_100",
+    title: "Rotina: Dia 100% Concluído",
+    points: bonusPts,
+    occurredDate: dateKey,
+  });
+  return bonusPts;
 }
 
 export async function deleteRewardEventBySourceKey(

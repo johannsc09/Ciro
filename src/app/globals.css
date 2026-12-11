@@ -46,6 +46,37 @@
   --honey-border: #DDBB74;
   --honey-ink: #70470C;
 
+  /* Rotina Semanal: 6 variantes translucidas com barra lateral nitida */
+  --routine-peach-bg: rgba(217, 102, 54, 0.11);
+  --routine-peach-bar: #D96636;
+  --routine-peach-border: rgba(217, 102, 54, 0.24);
+  --routine-peach-ink: #9A3B17;
+
+  --routine-sage-bg: rgba(45, 138, 86, 0.11);
+  --routine-sage-bar: #2D8A56;
+  --routine-sage-border: rgba(45, 138, 86, 0.24);
+  --routine-sage-ink: #1B5E38;
+
+  --routine-slate-bg: rgba(59, 113, 168, 0.11);
+  --routine-slate-bar: #3B71A8;
+  --routine-slate-border: rgba(59, 113, 168, 0.24);
+  --routine-slate-ink: #1F4C7A;
+
+  --routine-amber-bg: rgba(196, 132, 24, 0.12);
+  --routine-amber-bar: #C48418;
+  --routine-amber-border: rgba(196, 132, 24, 0.26);
+  --routine-amber-ink: #7A4E0B;
+
+  --routine-lavender-bg: rgba(126, 94, 179, 0.11);
+  --routine-lavender-bar: #7E5EB3;
+  --routine-lavender-border: rgba(126, 94, 179, 0.24);
+  --routine-lavender-ink: #513582;
+
+  --routine-neutral-bg: rgba(94, 83, 71, 0.09);
+  --routine-neutral-bar: #7D7062;
+  --routine-neutral-border: rgba(94, 83, 71, 0.22);
+  --routine-neutral-ink: #463E35;
+
   --dot-grid: rgba(74, 62, 48, 0.22);
   --focus-ring: #BD4C24;
   --shadow-elevated: 0 12px 28px -12px rgba(31, 27, 22, 0.18), 0 2px 6px rgba(31, 27, 22, 0.08);
@@ -90,6 +121,37 @@
   --honey-border: rgba(235, 208, 155, 0.34);
   --honey-ink: #F0D59F;
 
+  /* Rotina Semanal (Escuro quente editorial) */
+  --routine-peach-bg: rgba(244, 154, 108, 0.12);
+  --routine-peach-bar: #F09A6C;
+  --routine-peach-border: rgba(244, 154, 108, 0.24);
+  --routine-peach-ink: #F7BE9B;
+
+  --routine-sage-bg: rgba(92, 196, 138, 0.12);
+  --routine-sage-bar: #5CC48A;
+  --routine-sage-border: rgba(92, 196, 138, 0.24);
+  --routine-sage-ink: #A5E3BE;
+
+  --routine-slate-bg: rgba(114, 168, 218, 0.12);
+  --routine-slate-bar: #72A8DA;
+  --routine-slate-border: rgba(114, 168, 218, 0.24);
+  --routine-slate-ink: #B3D4F2;
+
+  --routine-amber-bg: rgba(234, 183, 86, 0.12);
+  --routine-amber-bar: #EAB756;
+  --routine-amber-border: rgba(234, 183, 86, 0.24);
+  --routine-amber-ink: #F4D594;
+
+  --routine-lavender-bg: rgba(176, 146, 226, 0.12);
+  --routine-lavender-bar: #B092E2;
+  --routine-lavender-border: rgba(176, 146, 226, 0.24);
+  --routine-lavender-ink: #D4C2F2;
+
+  --routine-neutral-bg: rgba(214, 203, 188, 0.09);
+  --routine-neutral-bar: #A69B8D;
+  --routine-neutral-border: rgba(214, 203, 188, 0.20);
+  --routine-neutral-ink: #D4CABD;
+
   --dot-grid: rgba(239, 233, 223, 0.16);
   --focus-ring: #E59A6C;
   --shadow-elevated: 0 14px 32px -12px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35);
@@ -109,6 +171,7 @@
 
   /* Evita overflow nativo de campos de data/hora no iOS Safari dentro de Grid/Flex */
   input[type="date"],
+  input[type="time"],
   input[type="datetime-local"] {
     max-width: 100%;
     min-width: 0;
@@ -118,6 +181,7 @@
   }
 
   input[type="date"]::-webkit-date-and-time-value,
+  input[type="time"]::-webkit-date-and-time-value,
   input[type="datetime-local"]::-webkit-date-and-time-value {
     text-align: left;
   }

@@ -31,6 +31,7 @@ import type {
   ReminderItem,
   ResolutionNode,
   RewardsOverviewPayload,
+  RoutineBlock,
   SavingsGoal,
   Subscription,
   TaskItem,
@@ -77,7 +78,8 @@ export type DeletableEntity =
   | { type: "meal"; item: MealEntry }
   | { type: "journal"; item: JournalEntry }
   | { type: "resolution_node"; item: ResolutionNode }
-  | { type: "reward"; item: UserReward };
+  | { type: "reward"; item: UserReward }
+  | { type: "routine_block"; item: RoutineBlock };
 
 interface SendChatOptions {
   text?: string;
@@ -98,6 +100,7 @@ export interface FailedChatMessage {
 
 export type FinanceSubTab = "overview" | "tx" | "bills" | "cards" | "goals";
 export type RewardsSubTab = "rewards" | "inventory" | "milestones";
+export type TasksSubTab = "list" | "kanban" | "calendar" | "routine";
 
 interface TonyContextValue {
   data: OverviewPayload | null;
@@ -113,6 +116,9 @@ interface TonyContextValue {
   rewardsSubTab: RewardsSubTab;
   setRewardsSubTab: (tab: RewardsSubTab) => void;
   openRewardsTab: (subTab?: RewardsSubTab) => void;
+  tasksSubTab: TasksSubTab;
+  setTasksSubTab: (tab: TasksSubTab) => void;
+  openTasksTab: (subTab?: TasksSubTab) => void;
   voiceOpen: boolean;
   setVoiceOpen: (open: boolean) => void;
   dueToast: ReminderItem | null;
@@ -347,6 +353,7 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
   const [activeTab, setActiveTab] = useState<NavTab>("now");
   const [financeSubTab, setFinanceSubTab] = useState<FinanceSubTab>("overview");
   const [rewardsSubTab, setRewardsSubTab] = useState<RewardsSubTab>("rewards");
+  const [tasksSubTab, setTasksSubTab] = useState<TasksSubTab>("kanban");
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [dueToast, setDueToast] = useState<ReminderItem | null>(null);
   const [rewardToast, setRewardToast] = useState<RewardToastItem | null>(null);
@@ -384,6 +391,11 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
   const openRewardsTab = useCallback((subTab: RewardsSubTab = "rewards") => {
     setRewardsSubTab(subTab);
     setActiveTab("rewards");
+  }, []);
+
+  const openTasksTab = useCallback((subTab: TasksSubTab = "kanban") => {
+    setTasksSubTab(subTab);
+    setActiveTab("tasks");
   }, []);
 
   const dismissUndoToast = useCallback(() => {
@@ -2078,6 +2090,45 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
           await fetch(`/api/rewards/${id}`, { method: "DELETE" });
           break;
         }
+        case "routine_block": {
+          const b = target.item;
+          setData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  routineBlocks: (prev.routineBlocks ?? []).filter(
+                    (x) => x.id !== id
+                  ),
+                  routineBlockLogs: (prev.routineBlockLogs ?? []).filter(
+                    (l) => l.blockId !== id
+                  ),
+                }
+              : prev
+          );
+          setUndoToast({
+            id: toastId,
+            label: `Bloco removido: ${b.title}`,
+            onUndo: async () => {
+              await fetch("/api/routine", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  daysOfWeek: [b.dayOfWeek],
+                  title: b.title,
+                  startTime: b.startTime,
+                  endTime: b.endTime,
+                  colorVariant: b.colorVariant,
+                  notes: b.notes ?? null,
+                  linkedHabitId: b.linkedHabitId ?? null,
+                  linkedResolutionId: b.linkedResolutionId ?? null,
+                }),
+              });
+              await refresh();
+            },
+          });
+          await fetch(`/api/routine/${id}`, { method: "DELETE" });
+          break;
+        }
       }
     },
     [refresh, refreshRewards]
@@ -2092,6 +2143,7 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
         subscription: `/api/subscriptions/${card.entityId}`,
         credit_card: `/api/cards/${card.entityId}`,
         task: `/api/tasks/${card.entityId}`,
+        routine_block: `/api/routine/${card.entityId}`,
         reminder: `/api/reminders/${card.entityId}`,
         habit: `/api/habits/${card.entityId}`,
         meal: `/api/meals/${card.entityId}`,
@@ -2102,6 +2154,8 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
       };
       if (card.entityType === "habit_log") {
         await fetch(`/api/habits/${card.entityId}/toggle`, { method: "POST" });
+      } else if (card.entityType === "routine_block_log") {
+        await fetch(`/api/routine/${card.entityId}/toggle`, { method: "POST" });
       } else {
         const url = endpointMap[card.entityType];
         if (!url) return;
@@ -2203,6 +2257,7 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
       data.savingsGoals.length > 0 ||
       data.creditCards.length > 0 ||
       data.tasks.length > 0 ||
+      (data.routineBlocks?.length ?? 0) > 0 ||
       data.reminders.length > 0 ||
       data.habits.length > 0 ||
       data.meals.length > 0 ||
@@ -2311,6 +2366,9 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
         rewardsSubTab,
         setRewardsSubTab,
         openRewardsTab,
+        tasksSubTab,
+        setTasksSubTab,
+        openTasksTab,
         voiceOpen,
         setVoiceOpen,
         dueToast,

@@ -2,6 +2,7 @@ import { GoogleGenAI } from "@google/genai";
 import type { WeeklySummary, WeeklySummaryMetrics } from "@/types/domain";
 import { isGeminiConfigured } from "@/lib/supabase/config";
 import { getOverview, saveWeeklySummary } from "@/lib/data/repository";
+import { computeWeeklyRoutineAdherence } from "@/lib/routine/helpers";
 import { createInteractionWithFallback } from "./models";
 
 function formatBRL(value: number): string {
@@ -58,6 +59,12 @@ export async function generateWeeklySummaryForUser(
     (r) => r.createdAt >= cutoffIso
   );
 
+  const routineAdherence = computeWeeklyRoutineAdherence(
+    overview.routineBlocks ?? [],
+    overview.routineBlockLogs ?? [],
+    now
+  );
+
   const metrics: WeeklySummaryMetrics = {
     incomeTotal,
     expenseTotal,
@@ -69,7 +76,23 @@ export async function generateWeeklySummaryForUser(
     mealsLogged: weekMeals.length,
     journalCount: weekJournal.length,
     remindersCreated: weekReminders.length,
+    routineCompleted: routineAdherence.totalCompleted,
+    routinePlanned: routineAdherence.totalPlanned,
+    routineAdherencePct: routineAdherence.adherencePct,
   };
+
+  const routineSummaryLine =
+    routineAdherence.totalPlanned > 0
+      ? `- Aderência à Rotina Semanal: ${routineAdherence.totalCompleted} de ${routineAdherence.totalPlanned} blocos concluídos (${routineAdherence.adherencePct}%)${
+          routineAdherence.bestShift
+            ? ` | Melhor turno: ${routineAdherence.bestShift.label} (${routineAdherence.bestShift.rate}%)`
+            : ""
+        }${
+          routineAdherence.worstShift
+            ? ` | Turno com mais falhas: ${routineAdherence.worstShift.label} (${routineAdherence.worstShift.rate}%)`
+            : ""
+        }`
+      : "- Aderência à Rotina Semanal: nenhum bloco planejado ainda";
 
   let summaryMarkdown = "";
 
@@ -84,6 +107,7 @@ Métricas:
 - Saldo líquido da semana: ${formatBRL(incomeTotal - expenseTotal)}
 - Tarefas concluídas: ${tasksCompleted} | Pendentes: ${tasksPending}
 - Check-ins de hábitos na semana: ${habitCheckins}
+${routineSummaryLine}
 - Refeições registradas: ${weekMeals.length} (média ${avgDailyCalories} kcal/dia)
 - Anotações/Diário: ${weekJournal.length}
 - Lembretes ativos: ${overview.reminders.filter((r) => !r.completed).length}

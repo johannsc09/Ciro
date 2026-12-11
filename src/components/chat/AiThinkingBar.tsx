@@ -134,8 +134,14 @@ function buildSteps(ctx: PendingChatContext | null): string[] {
       norm
     );
 
+  const isRoutine =
+    /\b(rotina|bloco|blocos|janela livre|horario livre|horarios livres|agenda da semana|minha semana|observac\w* do bloco|anotado no bloco)\b/.test(
+      norm
+    );
+
   const isHabits =
-    /\b(habito|habitos|rotina|sequencia|streak|check-?in|bebi agua|beber agua|treinei|treinar|academia|corri|meditei|meditar|leitura diaria)\b/.test(
+    !isRoutine &&
+    /\b(habito|habitos|sequencia|streak|check-?in|bebi agua|beber agua|treinei|treinar|academia|corri|meditei|meditar|leitura diaria)\b/.test(
       norm
     );
 
@@ -255,6 +261,19 @@ function buildSteps(ctx: PendingChatContext | null): string[] {
     } else {
       pushUnique("Organizando sua tarefa...");
       pushUnique("Criando na aba Tarefas...");
+    }
+  }
+
+  if (isRoutine) {
+    if (action === "query") {
+      pushUnique("Consultando sua rotina semanal...");
+      pushUnique("Verificando horários e janelas livres...");
+    } else if (action === "edit") {
+      pushUnique("Localizando o bloco na sua rotina...");
+      pushUnique("Atualizando observações e detalhes...");
+    } else {
+      pushUnique("Verificando horários e conflitos...");
+      pushUnique("Atualizando sua rotina semanal...");
     }
   }
 

@@ -5,6 +5,7 @@ import {
   Calendar,
   CheckCircle2,
   Circle,
+  Clock,
   Columns3,
   GripVertical,
   List,
@@ -12,6 +13,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useTony } from "@/context/TonyContext";
+import { WeeklyRoutinePanel } from "@/components/tasks/WeeklyRoutinePanel";
 import type { TaskItem, TaskPriority, TaskStatus } from "@/types/domain";
 
 const PRIORITY_BADGE: Record<TaskPriority, string> = {
@@ -28,10 +30,16 @@ const PRIORITY_LABEL: Record<TaskPriority, string> = {
 };
 
 export function TasksView() {
-  const { data, patchData, setTaskStatusOptimistic, deleteWithUndo } = useTony();
-  const [viewMode, setViewMode] = useState<"list" | "kanban" | "calendar">(
-    "kanban"
-  );
+  const {
+    data,
+    patchData,
+    setTaskStatusOptimistic,
+    deleteWithUndo,
+    tasksSubTab,
+    setTasksSubTab,
+  } = useTony();
+  const viewMode = tasksSubTab;
+  const setViewMode = setTasksSubTab;
   const [title, setTitle] = useState("");
   const [priority, setPriority] = useState<TaskPriority>("medium");
   const [dueDate, setDueDate] = useState("");
@@ -131,7 +139,7 @@ export function TasksView() {
   }, []);
 
   return (
-    <div className="h-full overflow-y-auto bg-[var(--bg-canvas)] px-4 py-6 text-[var(--ink-primary)] sm:px-8">
+    <div className="h-full overflow-x-hidden overflow-y-auto bg-[var(--bg-canvas)] px-4 py-6 text-[var(--ink-primary)] sm:px-8">
       <div className="mx-auto max-w-6xl space-y-5">
         <div className="ciro-reveal ciro-reveal-1 flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -139,14 +147,14 @@ export function TasksView() {
               Tarefas
             </h1>
             <p className="text-xs text-[var(--ink-secondary)]">
-              Visualize em Lista, Quadro Kanban ou Calendário.
+              Visualize em Lista, Quadro Kanban, Calendário ou Rotina semanal.
             </p>
           </div>
-          <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-xs">
+          <div className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-xs">
             <button
               type="button"
               onClick={() => setViewMode("list")}
-              className={`flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition ${
+              className={`flex min-h-[36px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-semibold transition sm:px-3 ${
                 viewMode === "list"
                   ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                   : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
@@ -158,7 +166,7 @@ export function TasksView() {
             <button
               type="button"
               onClick={() => setViewMode("kanban")}
-              className={`flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition ${
+              className={`flex min-h-[36px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-semibold transition sm:px-3 ${
                 viewMode === "kanban"
                   ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                   : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
@@ -170,7 +178,7 @@ export function TasksView() {
             <button
               type="button"
               onClick={() => setViewMode("calendar")}
-              className={`flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition ${
+              className={`flex min-h-[36px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-semibold transition sm:px-3 ${
                 viewMode === "calendar"
                   ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                   : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
@@ -179,14 +187,27 @@ export function TasksView() {
               <Calendar aria-hidden={true} className="h-3.5 w-3.5" />
               <span>Calendário</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("routine")}
+              className={`flex min-h-[36px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-semibold transition sm:px-3 ${
+                viewMode === "routine"
+                  ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              <Clock aria-hidden={true} className="h-3.5 w-3.5" />
+              <span>Rotina</span>
+            </button>
           </div>
         </div>
 
         {/* Add Task */}
-        <form
-          onSubmit={handleAdd}
-          className="ciro-reveal ciro-reveal-2 w-full min-w-0 space-y-2 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4"
-        >
+        {viewMode !== "routine" && (
+          <form
+            onSubmit={handleAdd}
+            className="ciro-reveal ciro-reveal-2 w-full min-w-0 space-y-2 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4"
+          >
           <div className="grid min-w-0 items-end gap-2.5 sm:grid-cols-5">
             <div className="flex min-w-0 flex-col gap-1 sm:col-span-2">
               <label
@@ -253,6 +274,9 @@ export function TasksView() {
             Ex.: Enviar relatório, marcar consulta, revisar apresentação.
           </p>
         </form>
+        )}
+
+        {viewMode === "routine" && <WeeklyRoutinePanel />}
 
         {viewMode === "list" && (
           <div className="ciro-reveal ciro-reveal-3 space-y-2">

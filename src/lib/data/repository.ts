@@ -24,6 +24,10 @@ import type {
   ResolutionBoard,
   ResolutionEdge,
   ResolutionNode,
+  RoutineBlock,
+  RoutineBlockLog,
+  RoutineColorVariant,
+  RoutineDayOfWeek,
   SavingsGoal,
   Subscription,
   TaskItem,
@@ -51,16 +55,29 @@ import {
   type InstallmentInterestMode,
 } from "@/lib/finances/card-math";
 import {
+  isValidRoutineColor,
+  isValidRoutineDay,
+  normalizeTimeHHMM,
+} from "@/lib/routine/helpers";
+import {
+  buildHabitLogSourceKey,
+  buildResolutionSourceKey,
+} from "@/lib/rewards/engine";
+import {
   createUserReward,
   deleteUserReward,
   equipUserCosmetics,
+  getRewardEventPointsBySourceKey,
   getRewardsOverviewFromContext,
   getRewardsOverviewStandalone,
+  hasRewardEventBySourceKey,
+  maybeAwardRoutineDailyConsistencyBonus,
   purchaseRareCosmetic,
   recordModulePresenceBonus,
   redeemUserReward,
   syncHabitLogReward,
   syncResolutionNodeReward,
+  syncRoutineBlockRewardEvent,
   syncTaskReward,
   updateUserReward,
 } from "./rewards-repository";
@@ -133,19 +150,40 @@ async function getDb() {
   return supabase;
 }
 
+export interface PromptContextPayload {
+  profile: UserProfile;
+  habits: HabitWithStats[];
+  routineBlocks: RoutineBlock[];
+  todayRoutineLogs: RoutineBlockLog[];
+}
+
 export async function getPromptContext(
   userId: string
-): Promise<{ profile: UserProfile; habits: HabitWithStats[] }> {
+): Promise<PromptContextPayload> {
+  const today = todayDateKey();
   if (isLocalMode(userId)) {
     const store = readLocalStore();
     return {
       profile: store.profile,
       habits: computeHabitStats(store.habits, store.habitLogs),
+      routineBlocks: [...(store.routineBlocks ?? [])].sort((a, b) => {
+        if (a.dayOfWeek !== b.dayOfWeek) return a.dayOfWeek - b.dayOfWeek;
+        return a.startTime.localeCompare(b.startTime);
+      }),
+      todayRoutineLogs: (store.routineBlockLogs ?? []).filter(
+        (l) => l.date === today
+      ),
     };
   }
 
   const supabase = await getDb();
-  const [profileRes, habitsRes, habitLogsRes] = await Promise.all([
+  const [
+    profileRes,
+    habitsRes,
+    habitLogsRes,
+    routineBlocksRes,
+    todayRoutineLogsRes,
+  ] = await Promise.all([
     supabase.from("profiles").select("*").eq("user_id", userId).maybeSingle(),
     supabase
       .from("habits")
@@ -153,6 +191,17 @@ export async function getPromptContext(
       .eq("user_id", userId)
       .order("created_at", { ascending: true }),
     supabase.from("habit_logs").select("*").eq("user_id", userId),
+    supabase
+      .from("routine_blocks")
+      .select("*")
+      .eq("user_id", userId)
+      .order("day_of_week", { ascending: true })
+      .order("start_time", { ascending: true }),
+    supabase
+      .from("routine_block_logs")
+      .select("*")
+      .eq("user_id", userId)
+      .eq("date", today),
   ]);
 
   const p = profileRes.data;
@@ -222,9 +271,41 @@ export async function getPromptContext(
     createdAt: l.created_at,
   }));
 
+  const routineBlocks: RoutineBlock[] = (
+    routineBlocksRes.error ? [] : routineBlocksRes.data ?? []
+  ).map((b) => ({
+    id: b.id,
+    userId: b.user_id,
+    dayOfWeek: Number(b.day_of_week) as RoutineDayOfWeek,
+    title: b.title,
+    startTime: normalizeTimeHHMM(b.start_time),
+    endTime: normalizeTimeHHMM(b.end_time),
+    colorVariant: isValidRoutineColor(b.color_variant)
+      ? b.color_variant
+      : "peach",
+    notes: b.notes ?? null,
+    linkedHabitId: b.linked_habit_id ?? null,
+    linkedResolutionId: b.linked_resolution_id ?? null,
+    createdAt: b.created_at,
+  }));
+
+  const todayRoutineLogs: RoutineBlockLog[] = (
+    todayRoutineLogsRes.error ? [] : todayRoutineLogsRes.data ?? []
+  ).map((l) => ({
+    id: l.id,
+    userId: l.user_id,
+    blockId: l.block_id,
+    date: String(l.date).slice(0, 10),
+    completed: Boolean(l.completed),
+    pointsAwarded: Number(l.points_awarded ?? 0),
+    createdAt: l.created_at,
+  }));
+
   return {
     profile,
     habits: computeHabitStats(habits, habitLogs),
+    routineBlocks,
+    todayRoutineLogs,
   };
 }
 
@@ -264,6 +345,13 @@ export async function getOverview(
       tasks: [...store.tasks].sort((a, b) =>
         b.createdAt.localeCompare(a.createdAt)
       ),
+      routineBlocks: [...(store.routineBlocks ?? [])].sort((a, b) => {
+        if (a.dayOfWeek !== b.dayOfWeek) return a.dayOfWeek - b.dayOfWeek;
+        return a.startTime.localeCompare(b.startTime);
+      }),
+      routineBlockLogs: [...(store.routineBlockLogs ?? [])].sort((a, b) =>
+        b.date.localeCompare(a.date)
+      ),
       reminders: [...store.reminders].sort((a, b) =>
         a.remindAt.localeCompare(b.remindAt)
       ),
@@ -301,6 +389,8 @@ export async function getOverview(
     habitsRes,
     habitLogsRes,
     tasksRes,
+    routineBlocksRes,
+    routineBlockLogsRes,
     remindersRes,
     mealsRes,
     journalRes,
@@ -351,6 +441,18 @@ export async function getOverview(
       .select("*")
       .eq("user_id", userId)
       .order("created_at", { ascending: false }),
+    supabase
+      .from("routine_blocks")
+      .select("*")
+      .eq("user_id", userId)
+      .order("day_of_week", { ascending: true })
+      .order("start_time", { ascending: true }),
+    supabase
+      .from("routine_block_logs")
+      .select("*")
+      .eq("user_id", userId)
+      .order("date", { ascending: false })
+      .limit(500),
     supabase
       .from("reminders")
       .select("*")
@@ -641,6 +743,38 @@ export async function getOverview(
     ),
     habits: computeHabitStats(habits, habitLogs),
     tasks: tasksList,
+    routineBlocks: (
+      routineBlocksRes.error ? [] : routineBlocksRes.data ?? []
+    ).map(
+      (b): RoutineBlock => ({
+        id: b.id,
+        userId: b.user_id,
+        dayOfWeek: Number(b.day_of_week) as RoutineDayOfWeek,
+        title: b.title,
+        startTime: normalizeTimeHHMM(b.start_time),
+        endTime: normalizeTimeHHMM(b.end_time),
+        colorVariant: isValidRoutineColor(b.color_variant)
+          ? b.color_variant
+          : "peach",
+        notes: b.notes ?? null,
+        linkedHabitId: b.linked_habit_id ?? null,
+        linkedResolutionId: b.linked_resolution_id ?? null,
+        createdAt: b.created_at,
+      })
+    ),
+    routineBlockLogs: (
+      routineBlockLogsRes.error ? [] : routineBlockLogsRes.data ?? []
+    ).map(
+      (l): RoutineBlockLog => ({
+        id: l.id,
+        userId: l.user_id,
+        blockId: l.block_id,
+        date: String(l.date).slice(0, 10),
+        completed: Boolean(l.completed),
+        pointsAwarded: Number(l.points_awarded ?? 0),
+        createdAt: l.created_at,
+      })
+    ),
     reminders: (remindersRes.data ?? []).map((r) => ({
       id: r.id,
       userId: r.user_id,
@@ -4013,4 +4147,671 @@ export async function deleteResolutionEdge(
   }
   const supabase = await getDb();
   await supabase.from("resolution_edges").delete().eq("id", id).eq("user_id", userId);
+}
+
+// =============================================================================
+// ROTINA SEMANAL (routine_blocks e routine_block_logs)
+// =============================================================================
+
+export interface CreateRoutineBlockInput {
+  daysOfWeek: RoutineDayOfWeek[];
+  title: string;
+  startTime: string;
+  endTime: string;
+  colorVariant?: RoutineColorVariant;
+  notes?: string | null;
+  linkedHabitId?: string | null;
+  linkedResolutionId?: string | null;
+}
+
+export async function createRoutineBlocks(
+  userId: string,
+  input: CreateRoutineBlockInput
+): Promise<RoutineBlock[]> {
+  const cleanTitle = input.title.trim().slice(0, 160);
+  if (!cleanTitle) {
+    throw new Error("Título do bloco é obrigatório.");
+  }
+
+  const startTime = normalizeTimeHHMM(input.startTime);
+  const endTime = normalizeTimeHHMM(input.endTime);
+  if (endTime <= startTime) {
+    throw new Error("O horário de término precisa ser maior que o de início.");
+  }
+
+  const uniqueDays = Array.from(
+    new Set(input.daysOfWeek.filter((d) => isValidRoutineDay(d)))
+  ).sort((a, b) => a - b);
+
+  if (uniqueDays.length === 0) {
+    throw new Error("Selecione pelo menos um dia da semana.");
+  }
+
+  const colorVariant: RoutineColorVariant = isValidRoutineColor(
+    input.colorVariant
+  )
+    ? input.colorVariant
+    : "peach";
+  const cleanNotes =
+    typeof input.notes === "string" && input.notes.trim().length > 0
+      ? input.notes.slice(0, 4000)
+      : null;
+  const linkedHabitId = input.linkedHabitId ?? null;
+  const linkedResolutionId = input.linkedResolutionId ?? null;
+
+  if (isLocalMode(userId)) {
+    const now = new Date().toISOString();
+    return updateLocalStore((store) => {
+      if (!store.routineBlocks) store.routineBlocks = [];
+      const created: RoutineBlock[] = uniqueDays.map((dayOfWeek) => ({
+        id: crypto.randomUUID(),
+        userId,
+        dayOfWeek,
+        title: cleanTitle,
+        startTime,
+        endTime,
+        colorVariant,
+        notes: cleanNotes,
+        linkedHabitId,
+        linkedResolutionId,
+        createdAt: now,
+      }));
+      store.routineBlocks.push(...created);
+      return created;
+    });
+  }
+
+  const supabase = await getDb();
+  const rows = uniqueDays.map((dayOfWeek) => ({
+    user_id: userId,
+    day_of_week: dayOfWeek,
+    title: cleanTitle,
+    start_time: startTime,
+    end_time: endTime,
+    color_variant: colorVariant,
+    notes: cleanNotes,
+    linked_habit_id: linkedHabitId,
+    linked_resolution_id: linkedResolutionId,
+  }));
+
+  const { data, error } = await supabase
+    .from("routine_blocks")
+    .insert(rows)
+    .select("*");
+  if (error) throw error;
+
+  return (data ?? []).map((b) => ({
+    id: b.id,
+    userId: b.user_id,
+    dayOfWeek: Number(b.day_of_week) as RoutineDayOfWeek,
+    title: b.title,
+    startTime: normalizeTimeHHMM(b.start_time),
+    endTime: normalizeTimeHHMM(b.end_time),
+    colorVariant: isValidRoutineColor(b.color_variant)
+      ? b.color_variant
+      : "peach",
+    notes: b.notes ?? null,
+    linkedHabitId: b.linked_habit_id ?? null,
+    linkedResolutionId: b.linked_resolution_id ?? null,
+    createdAt: b.created_at,
+  }));
+}
+
+export interface UpdateRoutineBlockPatch {
+  dayOfWeek?: RoutineDayOfWeek;
+  title?: string;
+  startTime?: string;
+  endTime?: string;
+  colorVariant?: RoutineColorVariant;
+  notes?: string | null;
+  linkedHabitId?: string | null;
+  linkedResolutionId?: string | null;
+}
+
+export async function updateRoutineBlock(
+  userId: string,
+  id: string,
+  patch: UpdateRoutineBlockPatch
+): Promise<RoutineBlock | null> {
+  if (isLocalMode(userId)) {
+    return updateLocalStore((store) => {
+      const list = store.routineBlocks ?? [];
+      const existing = list.find((b) => b.id === id);
+      if (!existing) return null;
+
+      const nextStart =
+        patch.startTime !== undefined
+          ? normalizeTimeHHMM(patch.startTime)
+          : existing.startTime;
+      const nextEnd =
+        patch.endTime !== undefined
+          ? normalizeTimeHHMM(patch.endTime)
+          : existing.endTime;
+      if (nextEnd <= nextStart) {
+        throw new Error("O horário de término precisa ser maior que o de início.");
+      }
+
+      if (patch.dayOfWeek !== undefined && isValidRoutineDay(patch.dayOfWeek)) {
+        existing.dayOfWeek = patch.dayOfWeek;
+      }
+      if (patch.title !== undefined) {
+        const t = patch.title.trim().slice(0, 160);
+        if (t) existing.title = t;
+      }
+      existing.startTime = nextStart;
+      existing.endTime = nextEnd;
+      if (
+        patch.colorVariant !== undefined &&
+        isValidRoutineColor(patch.colorVariant)
+      ) {
+        existing.colorVariant = patch.colorVariant;
+      }
+      if (patch.notes !== undefined) {
+        existing.notes =
+          typeof patch.notes === "string" && patch.notes.trim().length > 0
+            ? patch.notes.slice(0, 4000)
+            : null;
+      }
+      if (patch.linkedHabitId !== undefined) {
+        existing.linkedHabitId = patch.linkedHabitId;
+      }
+      if (patch.linkedResolutionId !== undefined) {
+        existing.linkedResolutionId = patch.linkedResolutionId;
+      }
+      return { ...existing };
+    });
+  }
+
+  const supabase = await getDb();
+  const payload: Record<string, unknown> = {};
+  if (patch.dayOfWeek !== undefined && isValidRoutineDay(patch.dayOfWeek)) {
+    payload.day_of_week = patch.dayOfWeek;
+  }
+  if (patch.title !== undefined) {
+    const t = patch.title.trim().slice(0, 160);
+    if (t) payload.title = t;
+  }
+  if (patch.startTime !== undefined) {
+    payload.start_time = normalizeTimeHHMM(patch.startTime);
+  }
+  if (patch.endTime !== undefined) {
+    payload.end_time = normalizeTimeHHMM(patch.endTime);
+  }
+  if (
+    patch.colorVariant !== undefined &&
+    isValidRoutineColor(patch.colorVariant)
+  ) {
+    payload.color_variant = patch.colorVariant;
+  }
+  if (patch.notes !== undefined) {
+    payload.notes =
+      typeof patch.notes === "string" && patch.notes.trim().length > 0
+        ? patch.notes.slice(0, 4000)
+        : null;
+  }
+  if (patch.linkedHabitId !== undefined) {
+    payload.linked_habit_id = patch.linkedHabitId;
+  }
+  if (patch.linkedResolutionId !== undefined) {
+    payload.linked_resolution_id = patch.linkedResolutionId;
+  }
+
+  if (Object.keys(payload).length === 0) {
+    const { data: current } = await supabase
+      .from("routine_blocks")
+      .select("*")
+      .eq("id", id)
+      .eq("user_id", userId)
+      .maybeSingle();
+    if (!current) return null;
+    return {
+      id: current.id,
+      userId: current.user_id,
+      dayOfWeek: Number(current.day_of_week) as RoutineDayOfWeek,
+      title: current.title,
+      startTime: normalizeTimeHHMM(current.start_time),
+      endTime: normalizeTimeHHMM(current.end_time),
+      colorVariant: isValidRoutineColor(current.color_variant)
+        ? current.color_variant
+        : "peach",
+      notes: current.notes ?? null,
+      linkedHabitId: current.linked_habit_id ?? null,
+      linkedResolutionId: current.linked_resolution_id ?? null,
+      createdAt: current.created_at,
+    };
+  }
+
+  const { data, error } = await supabase
+    .from("routine_blocks")
+    .update(payload)
+    .eq("id", id)
+    .eq("user_id", userId)
+    .select("*")
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) return null;
+
+  return {
+    id: data.id,
+    userId: data.user_id,
+    dayOfWeek: Number(data.day_of_week) as RoutineDayOfWeek,
+    title: data.title,
+    startTime: normalizeTimeHHMM(data.start_time),
+    endTime: normalizeTimeHHMM(data.end_time),
+    colorVariant: isValidRoutineColor(data.color_variant)
+      ? data.color_variant
+      : "peach",
+    notes: data.notes ?? null,
+    linkedHabitId: data.linked_habit_id ?? null,
+    linkedResolutionId: data.linked_resolution_id ?? null,
+    createdAt: data.created_at,
+  };
+}
+
+export async function deleteRoutineBlock(
+  userId: string,
+  id: string
+): Promise<void> {
+  if (isLocalMode(userId)) {
+    await updateLocalStore((store) => {
+      store.routineBlocks = (store.routineBlocks ?? []).filter(
+        (b) => b.id !== id
+      );
+      store.routineBlockLogs = (store.routineBlockLogs ?? []).filter(
+        (l) => l.blockId !== id
+      );
+    });
+    return;
+  }
+
+  const supabase = await getDb();
+  await supabase
+    .from("routine_blocks")
+    .delete()
+    .eq("id", id)
+    .eq("user_id", userId);
+}
+
+export interface ToggleRoutineBlockResult {
+  log: RoutineBlockLog;
+  pointsDelta: number;
+  linkedPointsDelta: number;
+  dailyBonusAwarded: number;
+  linkedHabitSynced?: { habitId: string; completed: boolean } | null;
+  linkedResolutionSynced?: { nodeId: string; completed: boolean } | null;
+}
+
+export async function toggleRoutineBlockLog(
+  userId: string,
+  blockId: string,
+  dateKey?: string,
+  forcedCompleted?: boolean
+): Promise<ToggleRoutineBlockResult> {
+  const targetDate =
+    dateKey && /^\d{4}-\d{2}-\d{2}$/.test(dateKey) ? dateKey : todayDateKey();
+
+  // 1. Buscar metadados do bloco e estado anterior do log
+  let block: RoutineBlock | null = null;
+  let existingLog: RoutineBlockLog | null = null;
+
+  if (isLocalMode(userId)) {
+    const store = readLocalStore();
+    block = (store.routineBlocks ?? []).find((b) => b.id === blockId) ?? null;
+    existingLog =
+      (store.routineBlockLogs ?? []).find(
+        (l) => l.blockId === blockId && l.date === targetDate
+      ) ?? null;
+  } else {
+    const supabase = await getDb();
+    const [blockRes, logRes] = await Promise.all([
+      supabase
+        .from("routine_blocks")
+        .select("*")
+        .eq("id", blockId)
+        .eq("user_id", userId)
+        .maybeSingle(),
+      supabase
+        .from("routine_block_logs")
+        .select("*")
+        .eq("user_id", userId)
+        .eq("block_id", blockId)
+        .eq("date", targetDate)
+        .maybeSingle(),
+    ]);
+    if (blockRes.error) throw blockRes.error;
+    if (logRes.error) throw logRes.error;
+    if (blockRes.data) {
+      const b = blockRes.data;
+      block = {
+        id: b.id,
+        userId: b.user_id,
+        dayOfWeek: Number(b.day_of_week) as RoutineDayOfWeek,
+        title: b.title,
+        startTime: normalizeTimeHHMM(b.start_time),
+        endTime: normalizeTimeHHMM(b.end_time),
+        colorVariant: isValidRoutineColor(b.color_variant)
+          ? b.color_variant
+          : "peach",
+        notes: b.notes ?? null,
+        linkedHabitId: b.linked_habit_id ?? null,
+        linkedResolutionId: b.linked_resolution_id ?? null,
+        createdAt: b.created_at,
+      };
+    }
+    if (logRes.data) {
+      const l = logRes.data;
+      existingLog = {
+        id: l.id,
+        userId: l.user_id,
+        blockId: l.block_id,
+        date: String(l.date).slice(0, 10),
+        completed: Boolean(l.completed),
+        pointsAwarded: Number(l.points_awarded ?? 0),
+        createdAt: l.created_at,
+      };
+    }
+  }
+
+  if (!block) {
+    throw new Error("Bloco de rotina não encontrado.");
+  }
+
+  const nextCompleted =
+    typeof forcedCompleted === "boolean"
+      ? forcedCompleted
+      : !(existingLog?.completed ?? false);
+  const previousPointsAwarded = existingLog?.pointsAwarded ?? 0;
+
+  // 2. Sincronizar Habito e/ou Resolucao vinculados + rastrear pontos deles (trava anti-duplicacao)
+  let linkedHabitSynced: { habitId: string; completed: boolean } | null = null;
+  let linkedResolutionSynced: { nodeId: string; completed: boolean } | null =
+    null;
+  let linkedPointsDelta = 0;
+  let linkedHasActiveReward = false;
+
+  if (block.linkedHabitId) {
+    const habitKey = buildHabitLogSourceKey(block.linkedHabitId, targetDate);
+    const beforePts = await getRewardEventPointsBySourceKey(userId, habitKey);
+    try {
+      await toggleHabitForDate(
+        userId,
+        block.linkedHabitId,
+        targetDate,
+        nextCompleted
+      );
+      linkedHabitSynced = {
+        habitId: block.linkedHabitId,
+        completed: nextCompleted,
+      };
+    } catch {
+      // Se o habito foi excluido, segue normalmente com a rotina
+    }
+    const afterPts = await getRewardEventPointsBySourceKey(userId, habitKey);
+    linkedPointsDelta += afterPts - beforePts;
+    if (afterPts > 0) {
+      linkedHasActiveReward = true;
+    }
+  }
+
+  if (block.linkedResolutionId) {
+    const resKey = buildResolutionSourceKey(block.linkedResolutionId);
+    const beforePts = await getRewardEventPointsBySourceKey(userId, resKey);
+    try {
+      const updatedNode = await updateResolutionNode(
+        userId,
+        block.linkedResolutionId,
+        { completed: nextCompleted }
+      );
+      if (updatedNode) {
+        linkedResolutionSynced = {
+          nodeId: block.linkedResolutionId,
+          completed: nextCompleted,
+        };
+      }
+    } catch {
+      // Se a resolucao foi excluida, segue normalmente
+    }
+    const afterPts = await getRewardEventPointsBySourceKey(userId, resKey);
+    linkedPointsDelta += afterPts - beforePts;
+    if (afterPts > 0 || (await hasRewardEventBySourceKey(userId, resKey))) {
+      linkedHasActiveReward = true;
+    }
+  }
+
+  // 3. Conceder ou estornar pontos proprios do bloco (sem duplicar com vinculo)
+  const newPointsAwarded = await syncRoutineBlockRewardEvent({
+    userId,
+    blockId: block.id,
+    blockTitle: block.title,
+    dateKey: targetDate,
+    completed: nextCompleted,
+    skipBasePointsBecauseLinkedRewardExists: linkedHasActiveReward,
+  });
+
+  const pointsDelta = newPointsAwarded - previousPointsAwarded;
+
+  // 4. Salvar o log no banco (ou local-store) com points_awarded exato
+  let savedLog: RoutineBlockLog;
+  if (isLocalMode(userId)) {
+    const now = new Date().toISOString();
+    savedLog = await updateLocalStore((store) => {
+      if (!store.routineBlockLogs) store.routineBlockLogs = [];
+      const existing = store.routineBlockLogs.find(
+        (l) => l.blockId === blockId && l.date === targetDate
+      );
+      if (existing) {
+        existing.completed = nextCompleted;
+        existing.pointsAwarded = newPointsAwarded;
+        return { ...existing };
+      }
+      const created: RoutineBlockLog = {
+        id: crypto.randomUUID(),
+        userId,
+        blockId,
+        date: targetDate,
+        completed: nextCompleted,
+        pointsAwarded: newPointsAwarded,
+        createdAt: now,
+      };
+      store.routineBlockLogs.push(created);
+      return created;
+    });
+  } else {
+    const supabase = await getDb();
+    const { data, error } = await supabase
+      .from("routine_block_logs")
+      .upsert(
+        {
+          user_id: userId,
+          block_id: blockId,
+          date: targetDate,
+          completed: nextCompleted,
+          points_awarded: newPointsAwarded,
+        },
+        { onConflict: "block_id,date" }
+      )
+      .select("*")
+      .single();
+    if (error) throw error;
+
+    savedLog = {
+      id: data.id,
+      userId: data.user_id,
+      blockId: data.block_id,
+      date: String(data.date).slice(0, 10),
+      completed: Boolean(data.completed),
+      pointsAwarded: Number(data.points_awarded ?? 0),
+      createdAt: data.created_at,
+    };
+  }
+
+  // 5. Bonus diario unico ("Dia 100% Concluido") quando todos os blocos do dia foram feitos
+  let dailyBonusAwarded = 0;
+  if (nextCompleted) {
+    const [ty, tm, td] = targetDate.split("-").map(Number);
+    const targetDayOfWeek = new Date(
+      Date.UTC(ty, tm - 1, td)
+    ).getUTCDay() as RoutineDayOfWeek;
+
+    let allDayBlocksCompleted = false;
+    if (isLocalMode(userId)) {
+      const store = readLocalStore();
+      const dayBlocks = (store.routineBlocks ?? []).filter(
+        (b) => b.dayOfWeek === targetDayOfWeek
+      );
+      if (dayBlocks.length > 0) {
+        const doneIds = new Set(
+          (store.routineBlockLogs ?? [])
+            .filter((l) => l.date === targetDate && l.completed)
+            .map((l) => l.blockId)
+        );
+        allDayBlocksCompleted = dayBlocks.every((b) => doneIds.has(b.id));
+      }
+    } else {
+      const supabase = await getDb();
+      const [dayBlocksRes, dayLogsRes] = await Promise.all([
+        supabase
+          .from("routine_blocks")
+          .select("id")
+          .eq("user_id", userId)
+          .eq("day_of_week", targetDayOfWeek),
+        supabase
+          .from("routine_block_logs")
+          .select("block_id, completed")
+          .eq("user_id", userId)
+          .eq("date", targetDate)
+          .eq("completed", true),
+      ]);
+      const dayBlockIds = (dayBlocksRes.data ?? []).map((r) => String(r.id));
+      if (dayBlockIds.length > 0) {
+        const doneSet = new Set(
+          (dayLogsRes.data ?? []).map((r) => String(r.block_id))
+        );
+        allDayBlocksCompleted = dayBlockIds.every((id) => doneSet.has(id));
+      }
+    }
+
+    dailyBonusAwarded = await maybeAwardRoutineDailyConsistencyBonus(
+      userId,
+      targetDate,
+      allDayBlocksCompleted
+    );
+  }
+
+  return {
+    log: savedLog,
+    pointsDelta,
+    linkedPointsDelta,
+    dailyBonusAwarded,
+    linkedHabitSynced,
+    linkedResolutionSynced,
+  };
+}
+
+export async function syncRoutineDayToTasks(
+  userId: string,
+  dayOfWeek: RoutineDayOfWeek,
+  dateKey: string
+): Promise<{ createdTasks: TaskItem[]; skippedCount: number }> {
+  const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(dateKey)
+    ? dateKey
+    : todayDateKey();
+
+  const normalizeKey = (value: string) =>
+    value
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  let dayBlocks: RoutineBlock[] = [];
+  let completedBlockIds = new Set<string>();
+  let existingTitlesForDay = new Set<string>();
+
+  if (isLocalMode(userId)) {
+    const store = readLocalStore();
+    dayBlocks = (store.routineBlocks ?? [])
+      .filter((b) => b.dayOfWeek === dayOfWeek)
+      .sort((a, b) => a.startTime.localeCompare(b.startTime));
+    completedBlockIds = new Set(
+      (store.routineBlockLogs ?? [])
+        .filter((l) => l.date === cleanDate && l.completed)
+        .map((l) => l.blockId)
+    );
+    existingTitlesForDay = new Set(
+      (store.tasks ?? [])
+        .filter((t) => t.dueDate === cleanDate)
+        .map((t) => normalizeKey(t.title))
+    );
+  } else {
+    const supabase = await getDb();
+    const [blocksRes, logsRes, tasksRes] = await Promise.all([
+      supabase
+        .from("routine_blocks")
+        .select("*")
+        .eq("user_id", userId)
+        .eq("day_of_week", dayOfWeek)
+        .order("start_time", { ascending: true }),
+      supabase
+        .from("routine_block_logs")
+        .select("block_id")
+        .eq("user_id", userId)
+        .eq("date", cleanDate)
+        .eq("completed", true),
+      supabase
+        .from("tasks")
+        .select("title")
+        .eq("user_id", userId)
+        .eq("due_date", cleanDate),
+    ]);
+    if (blocksRes.error) throw blocksRes.error;
+    dayBlocks = (blocksRes.data ?? []).map((b) => ({
+      id: b.id,
+      userId: b.user_id,
+      dayOfWeek: Number(b.day_of_week) as RoutineDayOfWeek,
+      title: b.title,
+      startTime: normalizeTimeHHMM(b.start_time),
+      endTime: normalizeTimeHHMM(b.end_time),
+      colorVariant: isValidRoutineColor(b.color_variant)
+        ? b.color_variant
+        : "peach",
+      notes: b.notes ?? null,
+      linkedHabitId: b.linked_habit_id ?? null,
+      linkedResolutionId: b.linked_resolution_id ?? null,
+      createdAt: b.created_at,
+    }));
+    completedBlockIds = new Set(
+      (logsRes.data ?? []).map((l) => String(l.block_id))
+    );
+    existingTitlesForDay = new Set(
+      (tasksRes.data ?? []).map((t) => normalizeKey(String(t.title ?? "")))
+    );
+  }
+
+  const createdTasks: TaskItem[] = [];
+  let skippedCount = 0;
+
+  for (const block of dayBlocks) {
+    const normTitle = normalizeKey(block.title);
+    if (existingTitlesForDay.has(normTitle)) {
+      skippedCount += 1;
+      continue;
+    }
+    const descParts = [`Rotina ${block.startTime} - ${block.endTime}`];
+    if (block.notes?.trim()) {
+      descParts.push(block.notes.trim());
+    }
+    const created = await createTask(userId, {
+      title: block.title,
+      description: descParts.join(" · "),
+      priority: "medium",
+      status: completedBlockIds.has(block.id) ? "done" : "todo",
+      dueDate: cleanDate,
+    });
+    createdTasks.push(created);
+    existingTitlesForDay.add(normTitle);
+  }
+
+  return { createdTasks, skippedCount };
 }

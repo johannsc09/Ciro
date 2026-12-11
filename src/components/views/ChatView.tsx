@@ -131,6 +131,7 @@ export function ChatView() {
     dismissFailedChat,
     clearChat,
     setActiveTab,
+    openTasksTab,
     setVoiceOpen,
     undoActionCard,
   } = useTony();
@@ -566,6 +567,16 @@ export function ChatView() {
                   <div className="mt-2 grid w-full min-w-0 max-w-full grid-cols-1 gap-2 sm:max-w-[82%] sm:grid-cols-2">
                     {msg.toolActions.map((card: ToolActionCard) => {
                       const Icon = getModuleIcon(card.module);
+                      const openCardTarget = () => {
+                        if (
+                          card.entityType === "routine_block" ||
+                          card.entityType === "routine_block_log"
+                        ) {
+                          openTasksTab("routine");
+                        } else {
+                          setActiveTab(card.module);
+                        }
+                      };
                       return (
                         <div
                           key={card.id}
@@ -573,7 +584,7 @@ export function ChatView() {
                         >
                           <button
                             type="button"
-                            onClick={() => setActiveTab(card.module)}
+                            onClick={openCardTarget}
                             className="flex min-h-[40px] min-w-0 flex-1 items-center gap-2 text-left"
                           >
                             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--sage-bg)] text-[var(--sage-ink)]">
@@ -609,7 +620,7 @@ export function ChatView() {
                             )}
                             <button
                               type="button"
-                              onClick={() => setActiveTab(card.module)}
+                              onClick={openCardTarget}
                               aria-label={`Abrir módulo de ${card.title}`}
                               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
                             >

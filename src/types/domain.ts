@@ -16,6 +16,14 @@ export type TransactionType = "income" | "expense";
 export type SubscriptionKind = "fixed" | "budget";
 export type TaskStatus = "todo" | "in_progress" | "done";
 export type TaskPriority = "low" | "medium" | "high";
+export type RoutineColorVariant =
+  | "peach"
+  | "sage"
+  | "slate"
+  | "amber"
+  | "lavender"
+  | "neutral";
+export type RoutineDayOfWeek = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 export type ReminderRecurrence = "once" | "daily" | "weekly" | "monthly";
 export type MealType = "breakfast" | "lunch" | "dinner" | "snack";
 export type JournalEntryType = "journal" | "note";
@@ -68,6 +76,8 @@ export interface ToolActionCard {
     | "resolution_board"
     | "resolution_node"
     | "task"
+    | "routine_block"
+    | "routine_block_log"
     | "reminder"
     | "habit"
     | "habit_log"
@@ -215,6 +225,30 @@ export interface TaskItem {
   updatedAt: string;
 }
 
+export interface RoutineBlock {
+  id: string;
+  userId: string;
+  dayOfWeek: RoutineDayOfWeek;
+  title: string;
+  startTime: string; // HH:MM
+  endTime: string; // HH:MM
+  colorVariant: RoutineColorVariant;
+  notes?: string | null;
+  linkedHabitId?: string | null;
+  linkedResolutionId?: string | null;
+  createdAt: string;
+}
+
+export interface RoutineBlockLog {
+  id: string;
+  userId: string;
+  blockId: string;
+  date: string; // YYYY-MM-DD
+  completed: boolean;
+  pointsAwarded: number;
+  createdAt: string;
+}
+
 export interface ReminderItem {
   id: string;
   userId: string;
@@ -268,6 +302,9 @@ export interface WeeklySummaryMetrics {
   mealsLogged: number;
   journalCount: number;
   remindersCreated: number;
+  routineCompleted?: number;
+  routinePlanned?: number;
+  routineAdherencePct?: number;
 }
 
 export interface WeeklySummary {
@@ -466,6 +503,8 @@ export interface OverviewPayload {
   cardInvoiceItems: CardInvoiceItem[];
   habits: HabitWithStats[];
   tasks: TaskItem[];
+  routineBlocks: RoutineBlock[];
+  routineBlockLogs: RoutineBlockLog[];
   reminders: ReminderItem[];
   meals: MealEntry[];
   journalEntries: JournalEntry[];

@@ -24,12 +24,13 @@ export async function POST() {
   }
 
   try {
-    const { profile, habits } = await getPromptContext(auth.session.userId);
+    const { profile, habits, routineBlocks, todayRoutineLogs } =
+      await getPromptContext(auth.session.userId);
 
-    const systemInstruction = `${buildTonySystemPrompt(
-      profile,
-      habits
-    )}
+    const systemInstruction = `${buildTonySystemPrompt(profile, habits, {
+      blocks: routineBlocks,
+      todayLogs: todayRoutineLogs,
+    })}
 
 MODO VOZ EM TEMPO REAL:
 - Responda de forma natural, calorosa e breve, como uma conversa falada fluida.

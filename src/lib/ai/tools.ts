@@ -13,6 +13,7 @@ import {
   createResolutionBoard,
   createResolutionEdge,
   createResolutionNode,
+  createRoutineBlocks,
   createSavingsGoal,
   createSubscription,
   createTask,
@@ -38,6 +39,7 @@ import {
   redeemUserReward,
   setBillPayment,
   toggleHabitForDate,
+  toggleRoutineBlockLog,
   updateCreditCard,
   updateHabit,
   updateJournalEntry,
@@ -45,6 +47,7 @@ import {
   updateReminder,
   updateResolutionBoard,
   updateResolutionNode,
+  updateRoutineBlock,
   updateSavingsGoal,
   updateSubscription,
   updateTask,
@@ -61,6 +64,15 @@ import {
 } from "@/lib/resolutions/layout";
 import { COSMETICS_CATALOG } from "@/lib/rewards/cosmetics";
 import { formatMonthKeyShort } from "@/lib/finances/card-math";
+import {
+  findRoutineConflicts,
+  getDateKeyForDayInCurrentWeek,
+  getSaoPauloNowInfo,
+  isValidTimeHHMM,
+  normalizeTimeHHMM,
+  ROUTINE_DAYS,
+} from "@/lib/routine/helpers";
+import type { RoutineColorVariant, RoutineDayOfWeek } from "@/types/domain";
 import { generateWeeklySummaryForUser } from "./weekly-summary";
 
 interface ToolSpec {
@@ -721,15 +733,130 @@ const TOOL_SPECS: ToolSpec[] = [
     },
   },
   {
+    name: "create_routine_block",
+    description:
+      "Cria um ou mais blocos na Rotina Semanal (Tarefas > Rotina). Cada dia marcado gera um bloco independente. Se houver conflito de horário com bloco existente e allow_overlap=false, retorna needs_confirmation=true listando o conflito para perguntar ao usuário antes de sobrepor.",
+    parameters: {
+      type: "object",
+      properties: {
+        title: {
+          type: "string",
+          description: "Título do bloco de rotina (ex: 'Estudos', 'Academia', 'Trabalho focado').",
+        },
+        days_of_week: {
+          type: "array",
+          items: { type: "number" },
+          description:
+            "Lista de dias da semana (0=Domingo, 1=Segunda, 2=Terça, 3=Quarta, 4=Quinta, 5=Sexta, 6=Sábado).",
+        },
+        start_time: {
+          type: "string",
+          description: "Horário de início no formato HH:MM (ex: '09:00').",
+        },
+        end_time: {
+          type: "string",
+          description: "Horário de término no formato HH:MM (ex: '11:00').",
+        },
+        color_variant: {
+          type: "string",
+          enum: ["peach", "sage", "slate", "amber", "lavender", "neutral"],
+          description:
+            "Cor do bloco: 'peach' (pêssego/padrão), 'sage' (verde), 'slate' (azul), 'amber' (âmbar), 'lavender' (lavanda), 'neutral' (neutro).",
+        },
+        notes: {
+          type: "string",
+          description: "Observações internas opcionais para o bloco.",
+        },
+        linked_habit_name: {
+          type: "string",
+          description: "Opcional: nome de um hábito existente para vincular ao bloco.",
+        },
+        linked_resolution_title: {
+          type: "string",
+          description: "Opcional: título de uma resolução existente para vincular ao bloco.",
+        },
+        allow_overlap: {
+          type: "boolean",
+          description:
+            "Padrão false. Só passe true após avisar o usuário sobre um conflito de horário e ele confirmar que deseja manter os blocos lado a lado.",
+        },
+      },
+      required: ["title", "days_of_week", "start_time", "end_time"],
+    },
+  },
+  {
+    name: "toggle_routine_block_completion",
+    description:
+      "Marca ou desmarca um bloco da Rotina Semanal como concluído em uma data (padrão: hoje), disparando automaticamente pontuação, bônus de dia 100% concluído e sincronismo com hábito ou resolução vinculados.",
+    parameters: {
+      type: "object",
+      properties: {
+        block_id: {
+          type: "string",
+          description: "ID exato do bloco de rotina (preferencial quando visível no contexto).",
+        },
+        title_query: {
+          type: "string",
+          description: "Nome ou trecho do título do bloco para localizar quando block_id não foi informado.",
+        },
+        day_of_week: {
+          type: "number",
+          description: "Opcional: dia da semana (0=Dom a 6=Sáb). Padrão: hoje.",
+        },
+        date: {
+          type: "string",
+          description: "Opcional: data YYYY-MM-DD. Padrão: hoje (ou data correspondente na semana atual).",
+        },
+        completed: {
+          type: "boolean",
+          description: "true para marcar como concluído (padrão), false para desmarcar.",
+        },
+      },
+      required: [],
+    },
+  },
+  {
+    name: "append_routine_block_note",
+    description:
+      "Adiciona ou atualiza o texto de observação (notes) de um bloco específico da Rotina Semanal.",
+    parameters: {
+      type: "object",
+      properties: {
+        block_id: {
+          type: "string",
+          description: "ID exato do bloco de rotina (preferencial quando visível no contexto).",
+        },
+        title_query: {
+          type: "string",
+          description: "Nome ou trecho do título do bloco caso block_id não tenha sido informado.",
+        },
+        day_of_week: {
+          type: "number",
+          description: "Opcional: dia da semana (0=Dom a 6=Sáb) para desambiguar blocos repetidos em vários dias.",
+        },
+        note: {
+          type: "string",
+          description: "Texto da observação a adicionar ou definir no bloco.",
+        },
+        mode: {
+          type: "string",
+          enum: ["append", "replace"],
+          description: "'append' (padrão) acrescenta ao final das observações existentes; 'replace' substitui o texto todo.",
+        },
+      },
+      required: ["note"],
+    },
+  },
+  {
     name: "get_overview",
     description:
-      "Consulta os dados reais do usuário (finanças, contas fixas, cartões, faturas, tarefas, lembretes, hábitos, dieta, diário, resoluções ou recompensas/pontos/cosméticos) para responder perguntas ou localizar itens antes de editar/excluir.",
+      "Consulta os dados reais do usuário (finanças, contas fixas, cartões, faturas, tarefas, rotina semanal, lembretes, hábitos, dieta, diário, resoluções ou recompensas/pontos/cosméticos) para responder perguntas ou localizar itens antes de editar/excluir.",
     parameters: {
       type: "object",
       properties: {
         module: {
           type: "string",
-          enum: ["all", "finances", "resolutions", "tasks", "reminders", "habits", "diet", "journal", "rewards"],
+          enum: ["all", "finances", "resolutions", "tasks", "routine", "reminders", "habits", "diet", "journal", "rewards"],
         },
       },
       required: ["module"],
@@ -989,6 +1116,36 @@ const clearModuleSchema = z.object({
   confirmed: z.boolean().default(false),
 });
 
+const createRoutineBlockSchema = z.object({
+  title: z.string().min(1),
+  days_of_week: z.array(z.coerce.number().int().min(0).max(6)).min(1),
+  start_time: z.string().min(4),
+  end_time: z.string().min(4),
+  color_variant: z
+    .enum(["peach", "sage", "slate", "amber", "lavender", "neutral"])
+    .default("peach"),
+  notes: z.string().nullable().optional(),
+  linked_habit_name: z.string().optional(),
+  linked_resolution_title: z.string().optional(),
+  allow_overlap: z.boolean().default(false),
+});
+
+const toggleRoutineBlockSchema = z.object({
+  block_id: z.string().optional(),
+  title_query: z.string().optional(),
+  day_of_week: z.coerce.number().int().min(0).max(6).optional(),
+  date: z.string().optional(),
+  completed: z.boolean().default(true),
+});
+
+const appendRoutineNoteSchema = z.object({
+  block_id: z.string().optional(),
+  title_query: z.string().optional(),
+  day_of_week: z.coerce.number().int().min(0).max(6).optional(),
+  note: z.string().min(1),
+  mode: z.enum(["append", "replace"]).default("append"),
+});
+
 const overviewQuerySchema = z.object({
   module: z
     .enum([
@@ -996,6 +1153,7 @@ const overviewQuerySchema = z.object({
       "finances",
       "resolutions",
       "tasks",
+      "routine",
       "reminders",
       "habits",
       "diet",
@@ -3343,6 +3501,390 @@ export async function executeTool(
       };
     }
 
+    case "create_routine_block": {
+      const parsed = createRoutineBlockSchema.parse(rawArgs);
+      if (
+        !isValidTimeHHMM(parsed.start_time) ||
+        !isValidTimeHHMM(parsed.end_time)
+      ) {
+        return {
+          result: {
+            ok: false,
+            error: "Horário inválido. Use o formato HH:MM (ex: 09:00 e 11:00).",
+          },
+        };
+      }
+      const startTime = normalizeTimeHHMM(parsed.start_time);
+      const endTime = normalizeTimeHHMM(parsed.end_time);
+      if (endTime <= startTime) {
+        return {
+          result: {
+            ok: false,
+            error: "O horário de término precisa ser maior que o de início.",
+          },
+        };
+      }
+
+      const uniqueDays = Array.from(
+        new Set(parsed.days_of_week as RoutineDayOfWeek[])
+      ).sort((a, b) => a - b);
+
+      const overview = await loadOverview();
+      const normTitle = normalizeDedupeText(parsed.title);
+
+      // Anti-duplicidade: filtra dias onde ja existe bloco identico
+      const existingBlocks = overview.routineBlocks ?? [];
+      const nonDuplicateDays = uniqueDays.filter(
+        (day) =>
+          !existingBlocks.some(
+            (b) =>
+              b.dayOfWeek === day &&
+              normalizeDedupeText(b.title) === normTitle &&
+              b.startTime === startTime &&
+              b.endTime === endTime
+          )
+      );
+
+      if (nonDuplicateDays.length === 0) {
+        return {
+          result: {
+            ok: true,
+            duplicate: true,
+            message:
+              "Esse bloco já está cadastrado exatamente nesse horário e nesses dias.",
+          },
+        };
+      }
+
+      // Validacao de conflito de horario antes de criar
+      const conflicts = findRoutineConflicts(
+        existingBlocks,
+        nonDuplicateDays,
+        startTime,
+        endTime
+      );
+      if (conflicts.length > 0 && !parsed.allow_overlap) {
+        return {
+          result: {
+            ok: false,
+            needs_confirmation: true,
+            conflicts: conflicts.map((c) => ({
+              id: c.block.id,
+              title: c.block.title,
+              day_of_week: c.block.dayOfWeek,
+              day_label: ROUTINE_DAYS[c.block.dayOfWeek]?.full ?? c.dayShort,
+              start_time: c.block.startTime,
+              end_time: c.block.endTime,
+            })),
+            message:
+              "Conflito de horário detectado. Avise o usuário sobre o(s) bloco(s) conflitante(s) e pergunte se prefere ajustar o horário ou manter lado a lado (rechamando com allow_overlap=true).",
+          },
+        };
+      }
+
+      let linkedHabitId: string | null = null;
+      if (parsed.linked_habit_name?.trim()) {
+        const needle = normalizeDedupeText(parsed.linked_habit_name);
+        const matchHabit = overview.habits.find(
+          (h) =>
+            normalizeDedupeText(h.name) === needle ||
+            normalizeDedupeText(h.name).includes(needle)
+        );
+        if (matchHabit) linkedHabitId = matchHabit.id;
+      }
+
+      let linkedResolutionId: string | null = null;
+      if (parsed.linked_resolution_title?.trim()) {
+        const needle = normalizeDedupeText(parsed.linked_resolution_title);
+        const matchNode = overview.resolutionNodes.find(
+          (n) =>
+            normalizeDedupeText(n.title) === needle ||
+            normalizeDedupeText(n.title).includes(needle)
+        );
+        if (matchNode) linkedResolutionId = matchNode.id;
+      }
+
+      const created = await createRoutineBlocks(userId, {
+        daysOfWeek: nonDuplicateDays,
+        title: parsed.title.trim(),
+        startTime,
+        endTime,
+        colorVariant: parsed.color_variant as RoutineColorVariant,
+        notes: parsed.notes ?? null,
+        linkedHabitId,
+        linkedResolutionId,
+      });
+      invalidateOverviewCache();
+
+      const daysLabel = nonDuplicateDays
+        .map((d) => ROUTINE_DAYS[d]?.short ?? String(d))
+        .join(", ");
+
+      return {
+        result: {
+          ok: true,
+          blocks: created,
+          daysLabel,
+          overlapped: conflicts.length > 0,
+        },
+        actionCard: {
+          id: crypto.randomUUID(),
+          toolName: "create_routine_block",
+          module: "tasks",
+          title: `Rotina: ${parsed.title.trim()}`,
+          subtitle: `${daysLabel} · ${startTime} - ${endTime}`,
+          badge:
+            created.length > 1
+              ? `${created.length} dias`
+              : ROUTINE_DAYS[nonDuplicateDays[0]]?.short ?? "Rotina",
+          entityType: "routine_block",
+          entityId: created[0]?.id,
+        },
+      };
+    }
+
+    case "toggle_routine_block_completion": {
+      const parsed = toggleRoutineBlockSchema.parse(rawArgs);
+      const overview = await loadOverview();
+      const allBlocks = overview.routineBlocks ?? [];
+      if (allBlocks.length === 0) {
+        return {
+          result: {
+            ok: false,
+            error: "Nenhum bloco de rotina cadastrado ainda.",
+          },
+        };
+      }
+
+      const nowInfo = getSaoPauloNowInfo();
+      const requestedDay = (parsed.day_of_week ??
+        nowInfo.dayOfWeek) as RoutineDayOfWeek;
+
+      let matched = parsed.block_id
+        ? allBlocks.find((b) => b.id === parsed.block_id) ?? null
+        : null;
+
+      if (!matched && parsed.title_query?.trim()) {
+        const needle = normalizeDedupeText(parsed.title_query);
+        const findInList = (list: typeof allBlocks) =>
+          list.find((b) => normalizeDedupeText(b.title) === needle) ??
+          list.find((b) => normalizeDedupeText(b.title).includes(needle)) ??
+          list.find((b) => needle.includes(normalizeDedupeText(b.title)));
+
+        const dayList = allBlocks.filter((b) => b.dayOfWeek === requestedDay);
+        matched = findInList(dayList) ?? null;
+
+        if (!matched && parsed.day_of_week === undefined) {
+          const allMatches = allBlocks.filter((b) => {
+            const norm = normalizeDedupeText(b.title);
+            return (
+              norm === needle || norm.includes(needle) || needle.includes(norm)
+            );
+          });
+          if (allMatches.length === 1) {
+            matched = allMatches[0];
+          } else if (allMatches.length > 1) {
+            return {
+              result: {
+                ok: false,
+                needs_clarification: true,
+                matches: allMatches.map((b) => ({
+                  id: b.id,
+                  title: b.title,
+                  day_of_week: b.dayOfWeek,
+                  day_label: ROUTINE_DAYS[b.dayOfWeek]?.full ?? "",
+                  start_time: b.startTime,
+                  end_time: b.endTime,
+                })),
+                message:
+                  "Esse bloco não está agendado para hoje, mas aparece em outros dias da semana. Pergunte ao usuário qual dia ele quer marcar.",
+              },
+            };
+          }
+        }
+      }
+
+      if (!matched) {
+        return {
+          result: {
+            ok: false,
+            error:
+              "Não encontrei esse bloco na rotina do dia informado. Confira o nome ou o dia da semana.",
+          },
+        };
+      }
+
+      const targetDate =
+        parsed.date && /^\d{4}-\d{2}-\d{2}$/.test(parsed.date)
+          ? parsed.date
+          : getDateKeyForDayInCurrentWeek(matched.dayOfWeek);
+
+      const toggleResult = await toggleRoutineBlockLog(
+        userId,
+        matched.id,
+        targetDate,
+        parsed.completed
+      );
+      invalidateOverviewCache();
+
+      const totalPoints =
+        (toggleResult.pointsDelta ?? 0) +
+        (toggleResult.linkedPointsDelta ?? 0) +
+        (toggleResult.dailyBonusAwarded ?? 0);
+
+      const badgeText = !toggleResult.log.completed
+        ? "Reaberto"
+        : toggleResult.dailyBonusAwarded > 0
+          ? `+${totalPoints} pts (Dia 100%)`
+          : totalPoints > 0
+            ? `+${totalPoints} pts`
+            : "Concluído";
+
+      return {
+        result: {
+          ok: true,
+          block: {
+            id: matched.id,
+            title: matched.title,
+            day_of_week: matched.dayOfWeek,
+            day_label: ROUTINE_DAYS[matched.dayOfWeek]?.full ?? "",
+            start_time: matched.startTime,
+            end_time: matched.endTime,
+          },
+          date: targetDate,
+          completed: toggleResult.log.completed,
+          pointsDelta: toggleResult.pointsDelta,
+          linkedPointsDelta: toggleResult.linkedPointsDelta,
+          dailyBonusAwarded: toggleResult.dailyBonusAwarded,
+          totalPointsDelta: totalPoints,
+          linkedHabitSynced: toggleResult.linkedHabitSynced,
+          linkedResolutionSynced: toggleResult.linkedResolutionSynced,
+        },
+        actionCard: {
+          id: crypto.randomUUID(),
+          toolName: "toggle_routine_block_completion",
+          module: "tasks",
+          title: toggleResult.log.completed
+            ? `Bloco concluído: ${matched.title}`
+            : `Bloco desmarcado: ${matched.title}`,
+          subtitle: `${ROUTINE_DAYS[matched.dayOfWeek]?.short ?? ""} · ${matched.startTime} - ${matched.endTime}`,
+          badge: badgeText,
+          entityType: "routine_block_log",
+          entityId: matched.id,
+        },
+      };
+    }
+
+    case "append_routine_block_note": {
+      const parsed = appendRoutineNoteSchema.parse(rawArgs);
+      const overview = await loadOverview();
+      const allBlocks = overview.routineBlocks ?? [];
+      if (allBlocks.length === 0) {
+        return {
+          result: {
+            ok: false,
+            error: "Nenhum bloco de rotina cadastrado ainda.",
+          },
+        };
+      }
+
+      const nowInfo = getSaoPauloNowInfo();
+      let matched = parsed.block_id
+        ? allBlocks.find((b) => b.id === parsed.block_id) ?? null
+        : null;
+
+      if (!matched && parsed.title_query?.trim()) {
+        const needle = normalizeDedupeText(parsed.title_query);
+        const matchesBlock = (b: (typeof allBlocks)[number]) => {
+          const norm = normalizeDedupeText(b.title);
+          return (
+            norm === needle || norm.includes(needle) || needle.includes(norm)
+          );
+        };
+
+        if (parsed.day_of_week !== undefined) {
+          const dayMatches = allBlocks.filter(
+            (b) => b.dayOfWeek === parsed.day_of_week && matchesBlock(b)
+          );
+          matched = dayMatches[0] ?? null;
+        } else {
+          const todayMatches = allBlocks.filter(
+            (b) => b.dayOfWeek === nowInfo.dayOfWeek && matchesBlock(b)
+          );
+          if (todayMatches.length === 1) {
+            matched = todayMatches[0];
+          } else {
+            const weekMatches = allBlocks.filter(matchesBlock);
+            if (weekMatches.length === 1) {
+              matched = weekMatches[0];
+            } else if (weekMatches.length > 1) {
+              return {
+                result: {
+                  ok: false,
+                  needs_clarification: true,
+                  matches: weekMatches.map((b) => ({
+                    id: b.id,
+                    title: b.title,
+                    day_of_week: b.dayOfWeek,
+                    day_label: ROUTINE_DAYS[b.dayOfWeek]?.full ?? "",
+                    start_time: b.startTime,
+                    end_time: b.endTime,
+                  })),
+                  message:
+                    "Encontrei esse bloco em mais de um dia da semana. Pergunte ao usuário em qual dia ele deseja salvar a observação.",
+                },
+              };
+            }
+          }
+        }
+      }
+
+      if (!matched) {
+        return {
+          result: {
+            ok: false,
+            error:
+              "Não encontrei esse bloco na rotina semanal. Confira o título ou informe o dia da semana.",
+          },
+        };
+      }
+
+      const cleanNote = parsed.note.trim();
+      const existingNote = matched.notes?.trim() ?? "";
+      const nextNotes =
+        parsed.mode === "replace" || !existingNote
+          ? cleanNote
+          : `${existingNote}\n${cleanNote}`;
+
+      const updated = await updateRoutineBlock(userId, matched.id, {
+        notes: nextNotes,
+      });
+      invalidateOverviewCache();
+
+      if (!updated) {
+        return {
+          result: { ok: false, error: "Não foi possível atualizar a observação." },
+        };
+      }
+
+      return {
+        result: {
+          ok: true,
+          block: updated,
+          day_label: ROUTINE_DAYS[updated.dayOfWeek]?.full ?? "",
+        },
+        actionCard: {
+          id: crypto.randomUUID(),
+          toolName: "append_routine_block_note",
+          module: "tasks",
+          title: `Observação em ${updated.title}`,
+          subtitle: `${ROUTINE_DAYS[updated.dayOfWeek]?.short ?? ""} · ${updated.startTime} - ${updated.endTime}`,
+          badge: "Nota salva",
+          entityType: "routine_block",
+        },
+      };
+    }
+
     case "get_overview": {
       const parsed = overviewQuerySchema.parse(rawArgs);
       const overview = await loadOverview();
@@ -3402,6 +3944,18 @@ export async function executeTool(
       }
       if (mod === "all" || mod === "tasks") {
         summary.tasks = overview.tasks.slice(0, 15);
+      }
+      if (mod === "all" || mod === "tasks" || mod === "routine") {
+        const nowInfo = getSaoPauloNowInfo();
+        summary.routine = {
+          todayDateKey: nowInfo.dateKey,
+          todayDayOfWeek: nowInfo.dayOfWeek,
+          currentTime: nowInfo.currentTimeLabel,
+          blocks: overview.routineBlocks ?? [],
+          todayLogs: (overview.routineBlockLogs ?? []).filter(
+            (l) => l.date === nowInfo.dateKey
+          ),
+        };
       }
       if (mod === "all" || mod === "reminders") {
         summary.reminders = overview.reminders.slice(0, 15);

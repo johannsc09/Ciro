@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { DEFAULT_FOCUS_MODULES, useTony } from "@/context/TonyContext";
 import { CiroCharacter } from "@/components/ciro/CiroCharacter";
+import { NowRoutineCard } from "@/components/now/NowRoutineCard";
 import { EditorModal } from "@/components/ui/EditorModal";
 import { FOCUS_MODULE_BY_ID, FOCUS_MODULES_META } from "@/lib/focus-modules";
 import { isRewardReadyToRedeem } from "@/lib/rewards/engine";
@@ -1165,6 +1166,9 @@ export function NowDashboardView() {
             )}
           </section>
         )}
+
+        {/* Card dinâmico de Rotina em Andamento */}
+        {hasAnyUserData && <NowRoutineCard />}
 
         {/* Card editorial Ritmo & Recompensas (contextual: só quando fixado ou nos focos) */}
         {showRewards && (

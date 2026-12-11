@@ -27,7 +27,14 @@ import type { ToolActionCard } from "@/types/domain";
 type ConnectionState = "connecting" | "live" | "missing_key" | "error";
 
 export function VoiceLiveOverlay() {
-  const { data, voiceOpen, setVoiceOpen, refresh, setActiveTab } = useTony();
+  const {
+    data,
+    voiceOpen,
+    setVoiceOpen,
+    refresh,
+    setActiveTab,
+    openTasksTab,
+  } = useTony();
   const [status, setStatus] = useState<ConnectionState>("connecting");
   const [errorMsg, setErrorMsg] = useState("");
   const [muted, setMuted] = useState(false);
@@ -406,7 +413,14 @@ export function VoiceLiveOverlay() {
                     key={act.id}
                     type="button"
                     onClick={() => {
-                      setActiveTab(act.module);
+                      if (
+                        act.entityType === "routine_block" ||
+                        act.entityType === "routine_block_log"
+                      ) {
+                        openTasksTab("routine");
+                      } else {
+                        setActiveTab(act.module);
+                      }
                       setVoiceOpen(false);
                     }}
                     className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[var(--sage-border)] bg-[var(--sage-bg)] px-3.5 py-1.5 text-xs font-medium text-[var(--sage-ink)] transition hover:opacity-90"

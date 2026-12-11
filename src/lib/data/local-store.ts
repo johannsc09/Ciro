@@ -17,6 +17,8 @@ import type {
   ResolutionNode,
   RewardEvent,
   RewardRedemption,
+  RoutineBlock,
+  RoutineBlockLog,
   SavingsGoal,
   Subscription,
   TaskItem,
@@ -41,6 +43,8 @@ export interface LocalStoreData {
   habits: Habit[];
   habitLogs: HabitLog[];
   tasks: TaskItem[];
+  routineBlocks?: RoutineBlock[];
+  routineBlockLogs?: RoutineBlockLog[];
   reminders: ReminderItem[];
   meals: MealEntry[];
   journalEntries: JournalEntry[];
@@ -534,6 +538,8 @@ export function createSeedData(userId = LOCAL_DEMO_USER_ID): LocalStoreData {
     rewardEvents: [],
     rewardRedemptions: [],
     userCosmetics: [],
+    routineBlocks: [],
+    routineBlockLogs: [],
   };
 }
 
@@ -573,6 +579,8 @@ export function readLocalStore(): LocalStoreData {
       rewardEvents: parsed.rewardEvents ?? [],
       rewardRedemptions: parsed.rewardRedemptions ?? [],
       userCosmetics: parsed.userCosmetics ?? [],
+      routineBlocks: parsed.routineBlocks ?? [],
+      routineBlockLogs: parsed.routineBlockLogs ?? [],
     };
   } catch {
     const seed = createSeedData();
