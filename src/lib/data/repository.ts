@@ -23,6 +23,10 @@ import type {
   MealFoodItem,
   MealType,
   OverviewPayload,
+  RecurrenceDurationUnit,
+  RecurrenceEndType,
+  RecurrenceFields,
+  RecurrenceFrequency,
   ReminderItem,
   ReminderRecurrence,
   ResolutionBoard,
@@ -35,6 +39,7 @@ import type {
   SavingsGoal,
   Subscription,
   TaskItem,
+  TaskOccurrenceLog,
   TaskPriority,
   TaskStatus,
   TimeFormatPref,
@@ -73,6 +78,11 @@ import {
   normalizeTimeHHMM,
 } from "@/lib/routine/helpers";
 import {
+  isRoutineBlockActiveOnDate,
+  isValidIsoDateKey,
+  normalizeRecurrenceFields,
+} from "@/lib/recurrence";
+import {
   buildHabitLogSourceKey,
   buildResolutionSourceKey,
 } from "@/lib/rewards/engine";
@@ -92,6 +102,7 @@ import {
   syncHabitLogReward,
   syncResolutionNodeReward,
   syncRoutineBlockRewardEvent,
+  syncTaskOccurrenceReward,
   syncTaskReward,
   updateUserReward,
 } from "./rewards-repository";
@@ -237,6 +248,175 @@ function mapProfileRow(p: Record<string, any> | null, userId: string): UserProfi
   };
 }
 
+function mapRecurrenceFromRow(
+  row: Record<string, any>,
+  defaultFrequency: RecurrenceFrequency
+): RecurrenceFields {
+  const validFreqs: RecurrenceFrequency[] = [
+    "none",
+    "daily",
+    "weekly",
+    "monthly",
+    "yearly",
+  ];
+  const rawFreq = String(row.recurrence_frequency ?? defaultFrequency);
+  const recurrenceFrequency: RecurrenceFrequency = validFreqs.includes(
+    rawFreq as RecurrenceFrequency
+  )
+    ? (rawFreq as RecurrenceFrequency)
+    : defaultFrequency;
+
+  const validEndTypes: RecurrenceEndType[] = [
+    "never",
+    "until",
+    "count",
+    "duration",
+  ];
+  const rawEndType = String(row.recurrence_end_type ?? "never");
+  const recurrenceEndType: RecurrenceEndType = validEndTypes.includes(
+    rawEndType as RecurrenceEndType
+  )
+    ? (rawEndType as RecurrenceEndType)
+    : "never";
+
+  const validUnits: RecurrenceDurationUnit[] = [
+    "days",
+    "weeks",
+    "months",
+    "years",
+  ];
+  const rawUnit =
+    typeof row.recurrence_duration_unit === "string"
+      ? row.recurrence_duration_unit
+      : null;
+  const recurrenceDurationUnit: RecurrenceDurationUnit | null =
+    rawUnit && validUnits.includes(rawUnit as RecurrenceDurationUnit)
+      ? (rawUnit as RecurrenceDurationUnit)
+      : null;
+
+  const recurrenceWeekdays: RoutineDayOfWeek[] | null = Array.isArray(
+    row.recurrence_weekdays
+  )
+    ? Array.from(
+        new Set(
+          row.recurrence_weekdays
+            .map((d: unknown) => Number(d))
+            .filter((d: number): d is RoutineDayOfWeek => isValidRoutineDay(d))
+        )
+      ).sort((a, b) => a - b)
+    : null;
+
+  const recurrenceExcludedDates: string[] = Array.isArray(
+    row.recurrence_excluded_dates
+  )
+    ? row.recurrence_excluded_dates
+        .filter((d: unknown): d is string => isValidIsoDateKey(d))
+        .map((d: string) => d.slice(0, 10))
+    : [];
+
+  return {
+    seriesId: typeof row.series_id === "string" ? row.series_id : null,
+    recurrenceFrequency,
+    recurrenceInterval: Math.max(1, Number(row.recurrence_interval ?? 1) || 1),
+    recurrenceWeekdays:
+      recurrenceWeekdays && recurrenceWeekdays.length > 0
+        ? recurrenceWeekdays
+        : null,
+    recurrenceStartDate: row.recurrence_start_date
+      ? String(row.recurrence_start_date).slice(0, 10)
+      : null,
+    recurrenceEndType,
+    recurrenceEndDate: row.recurrence_end_date
+      ? String(row.recurrence_end_date).slice(0, 10)
+      : null,
+    recurrenceCount:
+      row.recurrence_count != null ? Number(row.recurrence_count) : null,
+    recurrenceDurationValue:
+      row.recurrence_duration_value != null
+        ? Number(row.recurrence_duration_value)
+        : null,
+    recurrenceDurationUnit,
+    recurrenceExcludedDates,
+  };
+}
+
+function appendRecurrenceDbColumns(
+  target: Record<string, unknown>,
+  fields: Partial<RecurrenceFields>
+): void {
+  if (fields.seriesId !== undefined) target.series_id = fields.seriesId;
+  if (fields.recurrenceFrequency !== undefined) {
+    target.recurrence_frequency = fields.recurrenceFrequency;
+  }
+  if (fields.recurrenceInterval !== undefined) {
+    target.recurrence_interval = Math.max(1, Math.floor(fields.recurrenceInterval));
+  }
+  if (fields.recurrenceWeekdays !== undefined) {
+    target.recurrence_weekdays =
+      fields.recurrenceWeekdays && fields.recurrenceWeekdays.length > 0
+        ? fields.recurrenceWeekdays
+        : null;
+  }
+  if (fields.recurrenceStartDate !== undefined) {
+    target.recurrence_start_date = fields.recurrenceStartDate;
+  }
+  if (fields.recurrenceEndType !== undefined) {
+    target.recurrence_end_type = fields.recurrenceEndType;
+  }
+  if (fields.recurrenceEndDate !== undefined) {
+    target.recurrence_end_date = fields.recurrenceEndDate;
+  }
+  if (fields.recurrenceCount !== undefined) {
+    target.recurrence_count = fields.recurrenceCount;
+  }
+  if (fields.recurrenceDurationValue !== undefined) {
+    target.recurrence_duration_value = fields.recurrenceDurationValue;
+  }
+  if (fields.recurrenceDurationUnit !== undefined) {
+    target.recurrence_duration_unit = fields.recurrenceDurationUnit;
+  }
+  if (fields.recurrenceExcludedDates !== undefined) {
+    target.recurrence_excluded_dates = fields.recurrenceExcludedDates;
+  }
+}
+
+function applyRecurrenceLocalPatch<T extends RecurrenceFields>(
+  target: T,
+  patch: Partial<RecurrenceFields>
+): void {
+  if (patch.seriesId !== undefined) target.seriesId = patch.seriesId;
+  if (patch.recurrenceFrequency !== undefined) {
+    target.recurrenceFrequency = patch.recurrenceFrequency;
+  }
+  if (patch.recurrenceInterval !== undefined) {
+    target.recurrenceInterval = Math.max(1, Math.floor(patch.recurrenceInterval));
+  }
+  if (patch.recurrenceWeekdays !== undefined) {
+    target.recurrenceWeekdays = patch.recurrenceWeekdays;
+  }
+  if (patch.recurrenceStartDate !== undefined) {
+    target.recurrenceStartDate = patch.recurrenceStartDate;
+  }
+  if (patch.recurrenceEndType !== undefined) {
+    target.recurrenceEndType = patch.recurrenceEndType;
+  }
+  if (patch.recurrenceEndDate !== undefined) {
+    target.recurrenceEndDate = patch.recurrenceEndDate;
+  }
+  if (patch.recurrenceCount !== undefined) {
+    target.recurrenceCount = patch.recurrenceCount;
+  }
+  if (patch.recurrenceDurationValue !== undefined) {
+    target.recurrenceDurationValue = patch.recurrenceDurationValue;
+  }
+  if (patch.recurrenceDurationUnit !== undefined) {
+    target.recurrenceDurationUnit = patch.recurrenceDurationUnit;
+  }
+  if (patch.recurrenceExcludedDates !== undefined) {
+    target.recurrenceExcludedDates = patch.recurrenceExcludedDates;
+  }
+}
+
 function mapTaskRow(t: Record<string, any>): TaskItem {
   return {
     id: t.id,
@@ -251,16 +431,51 @@ function mapTaskRow(t: Record<string, any>): TaskItem {
     statusNote: typeof t.status_note === "string" ? t.status_note : null,
     archived: Boolean(t.archived ?? false),
     isRoutineBreaker: Boolean(t.is_routine_breaker ?? false),
+    ...mapRecurrenceFromRow(t, "none"),
     createdAt: t.created_at,
     updatedAt: t.updated_at,
   };
 }
 
+function mapTaskOccurrenceLogRow(l: Record<string, any>): TaskOccurrenceLog {
+  return {
+    id: l.id,
+    userId: l.user_id,
+    taskId: l.task_id,
+    date: String(l.date).slice(0, 10),
+    status: l.status as TaskStatus,
+    statusNote: typeof l.status_note === "string" ? l.status_note : null,
+    pointsAwarded: Number(l.points_awarded ?? 0),
+    createdAt: l.created_at,
+    updatedAt: l.updated_at ?? l.created_at,
+  };
+}
+
+function mapRoutineBlockRow(b: Record<string, any>): RoutineBlock {
+  return {
+    id: b.id,
+    userId: b.user_id,
+    dayOfWeek: Number(b.day_of_week) as RoutineDayOfWeek,
+    title: b.title,
+    startTime: normalizeTimeHHMM(b.start_time),
+    endTime: normalizeTimeHHMM(b.end_time),
+    colorVariant: isValidRoutineColor(b.color_variant)
+      ? b.color_variant
+      : "peach",
+    notes: b.notes ?? null,
+    linkedHabitId: b.linked_habit_id ?? null,
+    linkedResolutionId: b.linked_resolution_id ?? null,
+    ...mapRecurrenceFromRow(b, "weekly"),
+    createdAt: b.created_at,
+  };
+}
+
 function mapCalendarEventRow(e: Record<string, any>): CalendarEvent {
+  const kind = e.kind === "birthday" ? "birthday" : "event";
   return {
     id: e.id,
     userId: e.user_id,
-    kind: e.kind === "birthday" ? "birthday" : "event",
+    kind,
     title: e.title,
     eventDate: String(e.event_date).slice(0, 10),
     startTime: e.start_time ? normalizeTimeHHMM(String(e.start_time)) : null,
@@ -268,12 +483,13 @@ function mapCalendarEventRow(e: Record<string, any>): CalendarEvent {
     allDay: Boolean(e.all_day ?? false),
     colorVariant: isValidRoutineColor(e.color_variant)
       ? e.color_variant
-      : e.kind === "birthday"
+      : kind === "birthday"
         ? "lavender"
         : "peach",
     notes: typeof e.notes === "string" ? e.notes : null,
     completed: Boolean(e.completed ?? false),
     pointsAwarded: Number(e.points_awarded ?? 0),
+    ...mapRecurrenceFromRow(e, kind === "birthday" ? "yearly" : "none"),
     createdAt: e.created_at,
     updatedAt: e.updated_at ?? e.created_at,
   };
@@ -366,21 +582,7 @@ export async function getPromptContext(
 
   const routineBlocks: RoutineBlock[] = (
     routineBlocksRes.error ? [] : routineBlocksRes.data ?? []
-  ).map((b) => ({
-    id: b.id,
-    userId: b.user_id,
-    dayOfWeek: Number(b.day_of_week) as RoutineDayOfWeek,
-    title: b.title,
-    startTime: normalizeTimeHHMM(b.start_time),
-    endTime: normalizeTimeHHMM(b.end_time),
-    colorVariant: isValidRoutineColor(b.color_variant)
-      ? b.color_variant
-      : "peach",
-    notes: b.notes ?? null,
-    linkedHabitId: b.linked_habit_id ?? null,
-    linkedResolutionId: b.linked_resolution_id ?? null,
-    createdAt: b.created_at,
-  }));
+  ).map((b) => mapRoutineBlockRow(b));
 
   const todayRoutineLogs: RoutineBlockLog[] = (
     todayRoutineLogsRes.error ? [] : todayRoutineLogsRes.data ?? []
@@ -443,6 +645,9 @@ export async function getOverview(
       tasks: [...store.tasks].sort((a, b) =>
         b.createdAt.localeCompare(a.createdAt)
       ),
+      taskOccurrenceLogs: [...(store.taskOccurrenceLogs ?? [])].sort((a, b) =>
+        b.date.localeCompare(a.date)
+      ),
       calendarEvents: [...(store.calendarEvents ?? [])].sort((a, b) =>
         a.eventDate.localeCompare(b.eventDate)
       ),
@@ -490,6 +695,7 @@ export async function getOverview(
     habitsRes,
     habitLogsRes,
     tasksRes,
+    taskOccurrenceLogsRes,
     calendarEventsRes,
     routineBlocksRes,
     routineBlockLogsRes,
@@ -543,6 +749,12 @@ export async function getOverview(
       .select("*")
       .eq("user_id", userId)
       .order("created_at", { ascending: false }),
+    supabase
+      .from("task_occurrence_logs")
+      .select("*")
+      .eq("user_id", userId)
+      .order("date", { ascending: false })
+      .limit(800),
     supabase
       .from("calendar_events")
       .select("*")
@@ -794,28 +1006,15 @@ export async function getOverview(
     ),
     habits: computeHabitStats(habits, habitLogs),
     tasks: tasksList,
+    taskOccurrenceLogs: (
+      taskOccurrenceLogsRes.error ? [] : taskOccurrenceLogsRes.data ?? []
+    ).map((l) => mapTaskOccurrenceLogRow(l)),
     calendarEvents: (
       calendarEventsRes.error ? [] : calendarEventsRes.data ?? []
     ).map((e) => mapCalendarEventRow(e)),
     routineBlocks: (
       routineBlocksRes.error ? [] : routineBlocksRes.data ?? []
-    ).map(
-      (b): RoutineBlock => ({
-        id: b.id,
-        userId: b.user_id,
-        dayOfWeek: Number(b.day_of_week) as RoutineDayOfWeek,
-        title: b.title,
-        startTime: normalizeTimeHHMM(b.start_time),
-        endTime: normalizeTimeHHMM(b.end_time),
-        colorVariant: isValidRoutineColor(b.color_variant)
-          ? b.color_variant
-          : "peach",
-        notes: b.notes ?? null,
-        linkedHabitId: b.linked_habit_id ?? null,
-        linkedResolutionId: b.linked_resolution_id ?? null,
-        createdAt: b.created_at,
-      })
-    ),
+    ).map((b) => mapRoutineBlockRow(b)),
     routineBlockLogs: (
       routineBlockLogsRes.error ? [] : routineBlockLogsRes.data ?? []
     ).map(
@@ -2781,7 +2980,7 @@ export async function createTask(
     statusNote?: string | null;
     archived?: boolean;
     isRoutineBreaker?: boolean;
-  }
+  } & Partial<RecurrenceFields>
 ): Promise<TaskItem> {
   const now = new Date().toISOString();
   const cleanStart = input.startTime ? normalizeTimeHHMM(input.startTime) : null;
@@ -2790,6 +2989,32 @@ export async function createTask(
     typeof input.statusNote === "string" && input.statusNote.trim()
       ? input.statusNote.trim().slice(0, 1000)
       : null;
+
+  const hasRecurrence =
+    input.recurrenceFrequency && input.recurrenceFrequency !== "none";
+  const normalizedRec = hasRecurrence
+    ? normalizeRecurrenceFields(
+        input,
+        input.recurrenceStartDate ?? input.dueDate ?? todayDateKey(),
+        input.recurrenceFrequency
+      )
+    : null;
+  const recFields: Partial<RecurrenceFields> = normalizedRec
+    ? {
+        seriesId: input.seriesId ?? crypto.randomUUID(),
+        recurrenceFrequency: normalizedRec.frequency,
+        recurrenceInterval: normalizedRec.interval,
+        recurrenceWeekdays:
+          normalizedRec.frequency === "weekly" ? normalizedRec.weekdays : null,
+        recurrenceStartDate: normalizedRec.startDate,
+        recurrenceEndType: normalizedRec.endType,
+        recurrenceEndDate: normalizedRec.endDate,
+        recurrenceCount: normalizedRec.maxOccurrences,
+        recurrenceDurationValue: normalizedRec.durationValue,
+        recurrenceDurationUnit: normalizedRec.durationUnit,
+        recurrenceExcludedDates: normalizedRec.excludedDates,
+      }
+    : {};
 
   if (isLocalMode(userId)) {
     const task = await updateLocalStore((store) => {
@@ -2800,19 +3025,24 @@ export async function createTask(
         description: input.description ?? "",
         status: input.status ?? "todo",
         priority: input.priority ?? "medium",
-        dueDate: input.dueDate ?? null,
+        dueDate: input.dueDate ?? normalizedRec?.startDate ?? null,
         startTime: cleanStart,
         endTime: cleanEnd,
         statusNote: cleanNote,
         archived: Boolean(input.archived ?? false),
         isRoutineBreaker: Boolean(input.isRoutineBreaker ?? false),
+        recurrenceFrequency: "none",
+        recurrenceInterval: 1,
+        recurrenceEndType: "never",
+        recurrenceExcludedDates: [],
+        ...recFields,
         createdAt: now,
         updatedAt: now,
       };
       store.tasks.unshift(created);
       return created;
     });
-    if (task.status === "done") {
+    if (task.status === "done" && !hasRecurrence) {
       await syncTaskReward(userId, task);
     }
     return task;
@@ -2824,13 +3054,16 @@ export async function createTask(
     description: input.description ?? "",
     status: input.status ?? "todo",
     priority: input.priority ?? "medium",
-    due_date: input.dueDate ?? null,
+    due_date: input.dueDate ?? normalizedRec?.startDate ?? null,
   };
   if (cleanStart) insertPayload.start_time = cleanStart;
   if (cleanEnd) insertPayload.end_time = cleanEnd;
   if (cleanNote) insertPayload.status_note = cleanNote;
   if (input.archived) insertPayload.archived = true;
   if (input.isRoutineBreaker) insertPayload.is_routine_breaker = true;
+  if (hasRecurrence) {
+    appendRecurrenceDbColumns(insertPayload, recFields);
+  }
 
   const { data, error } = await supabase
     .from("tasks")
@@ -2839,7 +3072,7 @@ export async function createTask(
     .single();
   if (error) throw error;
   const createdTask = mapTaskRow(data);
-  if (createdTask.status === "done") {
+  if (createdTask.status === "done" && !hasRecurrence) {
     await syncTaskReward(userId, createdTask);
   }
   return createdTask;
@@ -2861,7 +3094,8 @@ export async function updateTask(
       | "statusNote"
       | "archived"
       | "isRoutineBreaker"
-    >
+    > &
+      RecurrenceFields
   >
 ): Promise<TaskItem | null> {
   const now = new Date().toISOString();
@@ -2890,10 +3124,14 @@ export async function updateTask(
       if (patch.isRoutineBreaker !== undefined) {
         t.isRoutineBreaker = Boolean(patch.isRoutineBreaker);
       }
+      applyRecurrenceLocalPatch(t, patch);
       t.updatedAt = now;
       return { ...t };
     });
-    if (updated) {
+    if (
+      updated &&
+      (!updated.recurrenceFrequency || updated.recurrenceFrequency === "none")
+    ) {
       await syncTaskReward(userId, updated);
     }
     return updated;
@@ -2927,6 +3165,7 @@ export async function updateTask(
   if (patch.isRoutineBreaker !== undefined) {
     updatePayload.is_routine_breaker = Boolean(patch.isRoutineBreaker);
   }
+  appendRecurrenceDbColumns(updatePayload, patch);
 
   const { data, error } = await supabase
     .from("tasks")
@@ -2938,14 +3177,135 @@ export async function updateTask(
   if (error) return null;
   const updatedTask = mapTaskRow(data);
   if (
-    patch.status !== undefined ||
-    patch.priority !== undefined ||
-    patch.isRoutineBreaker !== undefined ||
-    updatedTask.status === "done"
+    (!updatedTask.recurrenceFrequency ||
+      updatedTask.recurrenceFrequency === "none") &&
+    (patch.status !== undefined ||
+      patch.priority !== undefined ||
+      patch.isRoutineBreaker !== undefined ||
+      updatedTask.status === "done")
   ) {
     await syncTaskReward(userId, updatedTask);
   }
   return updatedTask;
+}
+
+export async function upsertTaskOccurrenceLog(
+  userId: string,
+  taskId: string,
+  dateKey: string,
+  status: TaskStatus,
+  statusNote?: string | null
+): Promise<{ log: TaskOccurrenceLog; pointsDelta: number }> {
+  const targetDate = isValidIsoDateKey(dateKey) ? dateKey : todayDateKey();
+  const now = new Date().toISOString();
+  const cleanNote =
+    statusNote === undefined
+      ? undefined
+      : typeof statusNote === "string" && statusNote.trim()
+        ? statusNote.trim().slice(0, 1000)
+        : null;
+
+  let task: TaskItem | null = null;
+  let prevPts = 0;
+  let existingNote: string | null = null;
+
+  if (isLocalMode(userId)) {
+    const store = readLocalStore();
+    task = store.tasks.find((t) => t.id === taskId) ?? null;
+    const prevLog = (store.taskOccurrenceLogs ?? []).find(
+      (l) => l.taskId === taskId && l.date === targetDate
+    );
+    prevPts = prevLog?.pointsAwarded ?? 0;
+    existingNote = prevLog?.statusNote ?? null;
+  } else {
+    const supabase = await getDb();
+    const [taskRes, logRes] = await Promise.all([
+      supabase
+        .from("tasks")
+        .select("*")
+        .eq("id", taskId)
+        .eq("user_id", userId)
+        .maybeSingle(),
+      supabase
+        .from("task_occurrence_logs")
+        .select("*")
+        .eq("user_id", userId)
+        .eq("task_id", taskId)
+        .eq("date", targetDate)
+        .maybeSingle(),
+    ]);
+    if (taskRes.data) task = mapTaskRow(taskRes.data);
+    if (logRes.data) {
+      prevPts = Number(logRes.data.points_awarded ?? 0);
+      existingNote =
+        typeof logRes.data.status_note === "string"
+          ? logRes.data.status_note
+          : null;
+    }
+  }
+
+  if (!task) {
+    throw new Error("Tarefa não encontrada.");
+  }
+
+  const finalNote = cleanNote === undefined ? existingNote : cleanNote;
+  const newPts = await syncTaskOccurrenceReward({
+    userId,
+    task,
+    dateKey: targetDate,
+    status,
+  });
+  const pointsDelta = newPts - prevPts;
+
+  if (isLocalMode(userId)) {
+    const saved = await updateLocalStore((store) => {
+      if (!store.taskOccurrenceLogs) store.taskOccurrenceLogs = [];
+      const existing = store.taskOccurrenceLogs.find(
+        (l) => l.taskId === taskId && l.date === targetDate
+      );
+      if (existing) {
+        existing.status = status;
+        existing.statusNote = finalNote;
+        existing.pointsAwarded = newPts;
+        existing.updatedAt = now;
+        return { ...existing };
+      }
+      const created: TaskOccurrenceLog = {
+        id: crypto.randomUUID(),
+        userId,
+        taskId,
+        date: targetDate,
+        status,
+        statusNote: finalNote,
+        pointsAwarded: newPts,
+        createdAt: now,
+        updatedAt: now,
+      };
+      store.taskOccurrenceLogs.push(created);
+      return created;
+    });
+    return { log: saved, pointsDelta };
+  }
+
+  const supabase = await getDb();
+  const { data, error } = await supabase
+    .from("task_occurrence_logs")
+    .upsert(
+      {
+        user_id: userId,
+        task_id: taskId,
+        date: targetDate,
+        status,
+        status_note: finalNote,
+        points_awarded: newPts,
+        updated_at: now,
+      },
+      { onConflict: "task_id,date" }
+    )
+    .select("*")
+    .single();
+  if (error) throw error;
+  return { log: mapTaskOccurrenceLogRow(data), pointsDelta };
 }
 
 export async function archiveTasksBatch(
@@ -4310,8 +4670,8 @@ export async function deleteResolutionEdge(
 // ROTINA SEMANAL (routine_blocks e routine_block_logs)
 // =============================================================================
 
-export interface CreateRoutineBlockInput {
-  daysOfWeek: RoutineDayOfWeek[];
+export interface CreateRoutineBlockInput extends Partial<RecurrenceFields> {
+  daysOfWeek?: RoutineDayOfWeek[];
   title: string;
   startTime: string;
   endTime: string;
@@ -4336,13 +4696,62 @@ export async function createRoutineBlocks(
     throw new Error("O horário de término precisa ser maior que o de início.");
   }
 
+  const freq: RecurrenceFrequency =
+    input.recurrenceFrequency && input.recurrenceFrequency !== "none"
+      ? input.recurrenceFrequency
+      : "weekly";
+
+  const rawWeekdays =
+    input.recurrenceWeekdays && input.recurrenceWeekdays.length > 0
+      ? input.recurrenceWeekdays
+      : input.daysOfWeek ?? [];
   const uniqueDays = Array.from(
-    new Set(input.daysOfWeek.filter((d) => isValidRoutineDay(d)))
+    new Set(rawWeekdays.filter((d) => isValidRoutineDay(d)))
   ).sort((a, b) => a - b);
 
-  if (uniqueDays.length === 0) {
-    throw new Error("Selecione pelo menos um dia da semana.");
+  const fallbackStart =
+    input.recurrenceStartDate && isValidIsoDateKey(input.recurrenceStartDate)
+      ? input.recurrenceStartDate
+      : todayDateKey();
+
+  const fallbackWd = (() => {
+    const [y, m, d] = fallbackStart.split("-").map(Number);
+    return new Date(Date.UTC(y, m - 1, d)).getUTCDay() as RoutineDayOfWeek;
+  })();
+
+  if (freq === "weekly" && uniqueDays.length === 0) {
+    uniqueDays.push(fallbackWd);
   }
+
+  const primaryDay: RoutineDayOfWeek =
+    uniqueDays.length > 0 ? uniqueDays[0] : fallbackWd;
+
+  const normalizedRec = normalizeRecurrenceFields(
+    {
+      ...input,
+      recurrenceFrequency: freq,
+      recurrenceWeekdays: freq === "weekly" ? uniqueDays : null,
+      recurrenceStartDate: fallbackStart,
+    },
+    fallbackStart,
+    freq,
+    primaryDay
+  );
+
+  const recFields: RecurrenceFields = {
+    seriesId: input.seriesId ?? crypto.randomUUID(),
+    recurrenceFrequency: normalizedRec.frequency,
+    recurrenceInterval: normalizedRec.interval,
+    recurrenceWeekdays:
+      normalizedRec.frequency === "weekly" ? normalizedRec.weekdays : null,
+    recurrenceStartDate: normalizedRec.startDate,
+    recurrenceEndType: normalizedRec.endType,
+    recurrenceEndDate: normalizedRec.endDate,
+    recurrenceCount: normalizedRec.maxOccurrences,
+    recurrenceDurationValue: normalizedRec.durationValue,
+    recurrenceDurationUnit: normalizedRec.durationUnit,
+    recurrenceExcludedDates: normalizedRec.excludedDates,
+  };
 
   const colorVariant: RoutineColorVariant = isValidRoutineColor(
     input.colorVariant
@@ -4360,10 +4769,10 @@ export async function createRoutineBlocks(
     const now = new Date().toISOString();
     return updateLocalStore((store) => {
       if (!store.routineBlocks) store.routineBlocks = [];
-      const created: RoutineBlock[] = uniqueDays.map((dayOfWeek) => ({
+      const created: RoutineBlock = {
         id: crypto.randomUUID(),
         userId,
-        dayOfWeek,
+        dayOfWeek: primaryDay,
         title: cleanTitle,
         startTime,
         endTime,
@@ -4371,17 +4780,18 @@ export async function createRoutineBlocks(
         notes: cleanNotes,
         linkedHabitId,
         linkedResolutionId,
+        ...recFields,
         createdAt: now,
-      }));
-      store.routineBlocks.push(...created);
-      return created;
+      };
+      store.routineBlocks.push(created);
+      return [created];
     });
   }
 
   const supabase = await getDb();
-  const rows = uniqueDays.map((dayOfWeek) => ({
+  const row: Record<string, unknown> = {
     user_id: userId,
-    day_of_week: dayOfWeek,
+    day_of_week: primaryDay,
     title: cleanTitle,
     start_time: startTime,
     end_time: endTime,
@@ -4389,32 +4799,19 @@ export async function createRoutineBlocks(
     notes: cleanNotes,
     linked_habit_id: linkedHabitId,
     linked_resolution_id: linkedResolutionId,
-  }));
+  };
+  appendRecurrenceDbColumns(row, recFields);
 
   const { data, error } = await supabase
     .from("routine_blocks")
-    .insert(rows)
+    .insert([row])
     .select("*");
   if (error) throw error;
 
-  return (data ?? []).map((b) => ({
-    id: b.id,
-    userId: b.user_id,
-    dayOfWeek: Number(b.day_of_week) as RoutineDayOfWeek,
-    title: b.title,
-    startTime: normalizeTimeHHMM(b.start_time),
-    endTime: normalizeTimeHHMM(b.end_time),
-    colorVariant: isValidRoutineColor(b.color_variant)
-      ? b.color_variant
-      : "peach",
-    notes: b.notes ?? null,
-    linkedHabitId: b.linked_habit_id ?? null,
-    linkedResolutionId: b.linked_resolution_id ?? null,
-    createdAt: b.created_at,
-  }));
+  return (data ?? []).map((b) => mapRoutineBlockRow(b));
 }
 
-export interface UpdateRoutineBlockPatch {
+export interface UpdateRoutineBlockPatch extends Partial<RecurrenceFields> {
   dayOfWeek?: RoutineDayOfWeek;
   title?: string;
   startTime?: string;
@@ -4475,6 +4872,7 @@ export async function updateRoutineBlock(
       if (patch.linkedResolutionId !== undefined) {
         existing.linkedResolutionId = patch.linkedResolutionId;
       }
+      applyRecurrenceLocalPatch(existing, patch);
       return { ...existing };
     });
   }
@@ -4512,6 +4910,7 @@ export async function updateRoutineBlock(
   if (patch.linkedResolutionId !== undefined) {
     payload.linked_resolution_id = patch.linkedResolutionId;
   }
+  appendRecurrenceDbColumns(payload, patch);
 
   if (Object.keys(payload).length === 0) {
     const { data: current } = await supabase
@@ -4521,21 +4920,7 @@ export async function updateRoutineBlock(
       .eq("user_id", userId)
       .maybeSingle();
     if (!current) return null;
-    return {
-      id: current.id,
-      userId: current.user_id,
-      dayOfWeek: Number(current.day_of_week) as RoutineDayOfWeek,
-      title: current.title,
-      startTime: normalizeTimeHHMM(current.start_time),
-      endTime: normalizeTimeHHMM(current.end_time),
-      colorVariant: isValidRoutineColor(current.color_variant)
-        ? current.color_variant
-        : "peach",
-      notes: current.notes ?? null,
-      linkedHabitId: current.linked_habit_id ?? null,
-      linkedResolutionId: current.linked_resolution_id ?? null,
-      createdAt: current.created_at,
-    };
+    return mapRoutineBlockRow(current);
   }
 
   const { data, error } = await supabase
@@ -4548,21 +4933,7 @@ export async function updateRoutineBlock(
   if (error) throw error;
   if (!data) return null;
 
-  return {
-    id: data.id,
-    userId: data.user_id,
-    dayOfWeek: Number(data.day_of_week) as RoutineDayOfWeek,
-    title: data.title,
-    startTime: normalizeTimeHHMM(data.start_time),
-    endTime: normalizeTimeHHMM(data.end_time),
-    colorVariant: isValidRoutineColor(data.color_variant)
-      ? data.color_variant
-      : "peach",
-    notes: data.notes ?? null,
-    linkedHabitId: data.linked_habit_id ?? null,
-    linkedResolutionId: data.linked_resolution_id ?? null,
-    createdAt: data.created_at,
-  };
+  return mapRoutineBlockRow(data);
 }
 
 export async function deleteRoutineBlock(
@@ -4638,22 +5009,7 @@ export async function toggleRoutineBlockLog(
     if (blockRes.error) throw blockRes.error;
     if (logRes.error) throw logRes.error;
     if (blockRes.data) {
-      const b = blockRes.data;
-      block = {
-        id: b.id,
-        userId: b.user_id,
-        dayOfWeek: Number(b.day_of_week) as RoutineDayOfWeek,
-        title: b.title,
-        startTime: normalizeTimeHHMM(b.start_time),
-        endTime: normalizeTimeHHMM(b.end_time),
-        colorVariant: isValidRoutineColor(b.color_variant)
-          ? b.color_variant
-          : "peach",
-        notes: b.notes ?? null,
-        linkedHabitId: b.linked_habit_id ?? null,
-        linkedResolutionId: b.linked_resolution_id ?? null,
-        createdAt: b.created_at,
-      };
+      block = mapRoutineBlockRow(blockRes.data);
     }
     if (logRes.data) {
       const l = logRes.data;
@@ -4802,19 +5158,14 @@ export async function toggleRoutineBlockLog(
     };
   }
 
-  // 5. Bonus diario unico ("Dia 100% Concluido") quando todos os blocos do dia foram feitos
+  // 5. Bonus diario unico ("Dia 100% Concluido") quando todos os blocos ativos do dia foram feitos
   let dailyBonusAwarded = 0;
   if (nextCompleted) {
-    const [ty, tm, td] = targetDate.split("-").map(Number);
-    const targetDayOfWeek = new Date(
-      Date.UTC(ty, tm - 1, td)
-    ).getUTCDay() as RoutineDayOfWeek;
-
     let allDayBlocksCompleted = false;
     if (isLocalMode(userId)) {
       const store = readLocalStore();
-      const dayBlocks = (store.routineBlocks ?? []).filter(
-        (b) => b.dayOfWeek === targetDayOfWeek
+      const dayBlocks = (store.routineBlocks ?? []).filter((b) =>
+        isRoutineBlockActiveOnDate(b, targetDate)
       );
       if (dayBlocks.length > 0) {
         const doneIds = new Set(
@@ -4826,12 +5177,11 @@ export async function toggleRoutineBlockLog(
       }
     } else {
       const supabase = await getDb();
-      const [dayBlocksRes, dayLogsRes] = await Promise.all([
+      const [allBlocksRes, dayLogsRes] = await Promise.all([
         supabase
           .from("routine_blocks")
-          .select("id")
-          .eq("user_id", userId)
-          .eq("day_of_week", targetDayOfWeek),
+          .select("*")
+          .eq("user_id", userId),
         supabase
           .from("routine_block_logs")
           .select("block_id, completed")
@@ -4839,7 +5189,10 @@ export async function toggleRoutineBlockLog(
           .eq("date", targetDate)
           .eq("completed", true),
       ]);
-      const dayBlockIds = (dayBlocksRes.data ?? []).map((r) => String(r.id));
+      const dayBlockIds = (allBlocksRes.data ?? [])
+        .map((r) => mapRoutineBlockRow(r))
+        .filter((b) => isRoutineBlockActiveOnDate(b, targetDate))
+        .map((b) => b.id);
       if (dayBlockIds.length > 0) {
         const doneSet = new Set(
           (dayLogsRes.data ?? []).map((r) => String(r.block_id))
@@ -4869,7 +5222,7 @@ export async function toggleRoutineBlockLog(
 // EVENTOS DE CALENDARIO E ANIVERSARIOS (calendar_events)
 // =============================================================================
 
-export interface CreateCalendarEventInput {
+export interface CreateCalendarEventInput extends Partial<RecurrenceFields> {
   kind: CalendarEventKind;
   title: string;
   eventDate: string; // YYYY-MM-DD
@@ -4915,6 +5268,36 @@ export async function createCalendarEvent(
       : null;
   const now = new Date().toISOString();
 
+  const hasCustomRecurrence =
+    (input.recurrenceFrequency && input.recurrenceFrequency !== "none") ||
+    (input.recurrenceEndType && input.recurrenceEndType !== "never") ||
+    Boolean(input.recurrenceEndDate) ||
+    Boolean(input.recurrenceCount);
+  const defaultFreq: RecurrenceFrequency = kind === "birthday" ? "yearly" : "none";
+  const normalizedRec = hasCustomRecurrence
+    ? normalizeRecurrenceFields(
+        input,
+        input.recurrenceStartDate ?? input.eventDate,
+        defaultFreq
+      )
+    : null;
+  const recFields: Partial<RecurrenceFields> = normalizedRec
+    ? {
+        seriesId: input.seriesId ?? crypto.randomUUID(),
+        recurrenceFrequency: normalizedRec.frequency,
+        recurrenceInterval: normalizedRec.interval,
+        recurrenceWeekdays:
+          normalizedRec.frequency === "weekly" ? normalizedRec.weekdays : null,
+        recurrenceStartDate: normalizedRec.startDate,
+        recurrenceEndType: normalizedRec.endType,
+        recurrenceEndDate: normalizedRec.endDate,
+        recurrenceCount: normalizedRec.maxOccurrences,
+        recurrenceDurationValue: normalizedRec.durationValue,
+        recurrenceDurationUnit: normalizedRec.durationUnit,
+        recurrenceExcludedDates: normalizedRec.excludedDates,
+      }
+    : {};
+
   if (isLocalMode(userId)) {
     return updateLocalStore((store) => {
       if (!store.calendarEvents) store.calendarEvents = [];
@@ -4931,6 +5314,11 @@ export async function createCalendarEvent(
         notes: cleanNotes,
         completed: false,
         pointsAwarded: 0,
+        recurrenceFrequency: defaultFreq,
+        recurrenceInterval: 1,
+        recurrenceEndType: "never",
+        recurrenceExcludedDates: [],
+        ...recFields,
         createdAt: now,
         updatedAt: now,
       };
@@ -4940,28 +5328,32 @@ export async function createCalendarEvent(
   }
 
   const supabase = await getDb();
+  const insertRow: Record<string, unknown> = {
+    user_id: userId,
+    kind,
+    title: cleanTitle,
+    event_date: input.eventDate,
+    start_time: startTime,
+    end_time: endTime,
+    all_day: allDay,
+    color_variant: colorVariant,
+    notes: cleanNotes,
+    completed: false,
+    points_awarded: 0,
+  };
+  if (hasCustomRecurrence) {
+    appendRecurrenceDbColumns(insertRow, recFields);
+  }
   const { data, error } = await supabase
     .from("calendar_events")
-    .insert({
-      user_id: userId,
-      kind,
-      title: cleanTitle,
-      event_date: input.eventDate,
-      start_time: startTime,
-      end_time: endTime,
-      all_day: allDay,
-      color_variant: colorVariant,
-      notes: cleanNotes,
-      completed: false,
-      points_awarded: 0,
-    })
+    .insert(insertRow)
     .select("*")
     .single();
   if (error) throw error;
   return mapCalendarEventRow(data);
 }
 
-export interface UpdateCalendarEventPatch {
+export interface UpdateCalendarEventPatch extends Partial<RecurrenceFields> {
   kind?: CalendarEventKind;
   title?: string;
   eventDate?: string;
@@ -5029,6 +5421,7 @@ export async function updateCalendarEvent(
       if (patch.completed !== undefined) {
         existing.completed = Boolean(patch.completed);
       }
+      applyRecurrenceLocalPatch(existing, patch);
       existing.updatedAt = now;
       targetEvent = { ...existing };
     });
@@ -5126,6 +5519,7 @@ export async function updateCalendarEvent(
         ? patch.notes.slice(0, 4000)
         : null;
   }
+  appendRecurrenceDbColumns(payload, patch);
 
   let pointsDelta = 0;
   if (patch.completed !== undefined) {

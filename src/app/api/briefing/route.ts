@@ -4,7 +4,7 @@ import { requireSession } from "@/lib/api-auth";
 import { isGeminiConfigured } from "@/lib/supabase/config";
 import { getOverview, updateUserProfile } from "@/lib/data/repository";
 import { createInteractionWithFallback } from "@/lib/ai/models";
-import { formatMemoryPromptSection } from "@/lib/ai/system-prompt";
+import { buildSharedUserContext } from "@/lib/ai/user-context";
 
 function getTodaySaoPaulo(): string {
   return new Date().toLocaleDateString("en-CA", {
@@ -117,10 +117,18 @@ export async function POST(req: NextRequest) {
   if (isGeminiConfigured()) {
     try {
       const client = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY! });
-      const memorySection = formatMemoryPromptSection(overview.profile);
+      const sharedContext = buildSharedUserContext(overview, {
+        includeRoutine: true,
+        includeTodayEvents: true,
+        includeHabits: false,
+        includeResolutions: false,
+        includeSavings: false,
+        includeJournal: true,
+        dateKey: todayKey,
+      });
       const prompt = `Você é o Ciro, assistente pessoal do usuário. Escreva um Briefing do Dia curto, útil e natural em Português do Brasil (pt-BR) para o topo do painel Agora.
 
-${memorySection}
+${sharedContext}
 
 Data de hoje: ${todayKey}
 Sinais reais de hoje:

@@ -11,6 +11,12 @@ import {
   ROUTINE_DAYS,
   timeToMinutes,
 } from "@/lib/routine/helpers";
+import {
+  isCalendarEventActiveOnDate,
+  isRoutineBlockActiveOnDate,
+  isTaskActiveOnDate,
+} from "@/lib/recurrence";
+import { buildSharedUserContext } from "@/lib/ai/user-context";
 import type { RoutineBlock, RoutineDayOfWeek } from "@/types/domain";
 
 export interface RoutineBreakerSuggestion {
@@ -262,14 +268,18 @@ export async function POST(req: NextRequest) {
     ).getUTCDay() as RoutineDayOfWeek;
 
     const allRoutineBlocks = overview.routineBlocks ?? [];
-    const dayRoutineBlocks = allRoutineBlocks.filter(
-      (b) => b.dayOfWeek === targetDayOfWeek
+    const dayRoutineBlocks = allRoutineBlocks.filter((b) =>
+      isRoutineBlockActiveOnDate(b, dateKey)
     );
     const dayEvents = (overview.calendarEvents ?? []).filter(
-      (e) => e.eventDate === dateKey && !e.allDay && e.startTime && e.endTime
+      (e) =>
+        isCalendarEventActiveOnDate(e, dateKey) &&
+        !e.allDay &&
+        e.startTime &&
+        e.endTime
     );
     const dayTimedTasks = overview.tasks.filter(
-      (t) => t.dueDate === dateKey && t.startTime && t.endTime
+      (t) => isTaskActiveOnDate(t, dateKey) && t.startTime && t.endTime
     );
 
     const occupiedSlots = [
@@ -331,12 +341,22 @@ export async function POST(req: NextRequest) {
         ? `Gostos informados agora pelo usuário: ${preferences.join(", ") || "não informado"}${extraNote ? ` | Detalhe extra: ${extraNote}` : ""} | Duração desejada: ${durationPref}.`
         : "";
 
+    const sharedContext = buildSharedUserContext(overview, {
+      includeRoutine: false,
+      includeTodayEvents: true,
+      includeHabits: true,
+      includeResolutions: true,
+      includeSavings: false,
+      includeJournal: true,
+      dateKey,
+    });
+
     const prompt = `Você é o Ciro, assistente pessoal em PT-BR. Gere EXATAMENTE 3 sugestões criativas, realistas e concretas para o usuário QUEBRAR A ROTINA REPETITIVA no dia ${dateKey} (${ROUTINE_DAYS[targetDayOfWeek]?.full}).
 
 Regras obrigatórias:
 - Baseie-se ESTRITAMENTE na rotina e nas janelas livres reais do usuário abaixo (não invente compromissos que ele não tem).
 - Encaixe cada sugestão dentro de uma das janelas livres listadas, com duração compatível (${durationPref}) e horários no formato HH:MM (end > start).
-- Evite sugestões genéricas e repetitivas; proponha atividades específicas, prazerosas e fáceis de executar no mesmo dia.
+- Evite sugestões genéricas e repetitivas; proponha atividades específicas, prazerosas e fáceis de executar no mesmo dia, levando em conta os gostos, memória pessoal, hábitos e metas do usuário.
 - NUNCA use travessão longo.
 - Responda APENAS com um array JSON válido de 3 objetos com as chaves: "title", "reason", "suggestedStartTime", "suggestedEndTime", "category".
 
@@ -344,7 +364,7 @@ Rotina semanal atual:
 ${routineSummary}
 
 Janelas livres em ${dateKey}: ${freeSlotsSummary}
-Memória pessoal do usuário: ${overview.profile.aiMemory?.trim() || "Nenhuma salva ainda."}
+${sharedContext}
 ${prefBlock}`;
 
     try {

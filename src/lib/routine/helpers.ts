@@ -9,6 +9,7 @@ import type {
   Subscription,
   TaskItem,
 } from "@/types/domain";
+import { isRoutineBlockActiveOnDate } from "@/lib/recurrence";
 
 export interface RoutineDayMeta {
   day: RoutineDayOfWeek;
@@ -226,7 +227,13 @@ export function findRoutineConflicts(
   return blocks
     .filter((b) => {
       if (excludeBlockId && b.id === excludeBlockId) return false;
-      if (!daySet.has(b.dayOfWeek)) return false;
+      const blockDays =
+        b.recurrenceFrequency === "daily"
+          ? [0, 1, 2, 3, 4, 5, 6]
+          : b.recurrenceWeekdays && b.recurrenceWeekdays.length > 0
+            ? b.recurrenceWeekdays
+            : [b.dayOfWeek];
+      if (!blockDays.some((d) => daySet.has(d as RoutineDayOfWeek))) return false;
       const bStart = timeToMinutes(b.startTime);
       const bEnd = timeToMinutes(b.endTime);
       return bStart < endMin && startMin < bEnd;
@@ -394,7 +401,7 @@ export function getNowAndNextRoutineBlocks(
   nowInfo: SaoPauloNowInfo
 ): NowAndNextRoutineInfo {
   const todayBlocks = allBlocks
-    .filter((b) => b.dayOfWeek === nowInfo.dayOfWeek)
+    .filter((b) => isRoutineBlockActiveOnDate(b, nowInfo.dateKey))
     .sort((a, b) => {
       const diff = timeToMinutes(a.startTime) - timeToMinutes(b.startTime);
       if (diff !== 0) return diff;
@@ -596,7 +603,9 @@ export function computeWeeklyRoutineAdherence(
     const dateKey = dt.toISOString().slice(0, 10);
     const dayOfWeek = dt.getUTCDay() as RoutineDayOfWeek;
     const dayMeta = ROUTINE_DAYS[dayOfWeek];
-    const dayBlocks = blocks.filter((b) => b.dayOfWeek === dayOfWeek);
+    const dayBlocks = blocks.filter((b) =>
+      isRoutineBlockActiveOnDate(b, dateKey)
+    );
 
     let dayCompleted = 0;
     for (const block of dayBlocks) {

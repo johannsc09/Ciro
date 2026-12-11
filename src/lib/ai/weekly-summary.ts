@@ -4,6 +4,7 @@ import { isGeminiConfigured } from "@/lib/supabase/config";
 import { getOverview, saveWeeklySummary } from "@/lib/data/repository";
 import { computeWeeklyRoutineAdherence } from "@/lib/routine/helpers";
 import { createInteractionWithFallback } from "./models";
+import { buildSharedUserContext } from "./user-context";
 
 function formatBRL(value: number): string {
   return new Intl.NumberFormat("pt-BR", {
@@ -99,7 +100,17 @@ export async function generateWeeklySummaryForUser(
   if (isGeminiConfigured()) {
     try {
       const client = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY! });
+      const sharedContext = buildSharedUserContext(overview, {
+        includeRoutine: false,
+        includeTodayEvents: false,
+        includeHabits: false,
+        includeResolutions: true,
+        includeSavings: true,
+        includeJournal: false,
+      });
       const prompt = `Gere um **Resumo Semanal de Domingo** acolhedor, objetivo e motivador em Português do Brasil para o usuário do Ciro com base nos dados reais dos últimos 7 dias (${weekStart} a ${weekEnd}):
+
+${sharedContext}
 
 Métricas:
 - Receitas: ${formatBRL(incomeTotal)}

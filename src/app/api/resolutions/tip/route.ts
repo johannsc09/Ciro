@@ -3,7 +3,7 @@ import { GoogleGenAI } from "@google/genai";
 import { requireSession } from "@/lib/api-auth";
 import { isGeminiConfigured } from "@/lib/supabase/config";
 import { createInteractionWithFallback } from "@/lib/ai/models";
-import { formatMemoryPromptSection } from "@/lib/ai/system-prompt";
+import { buildSharedUserContext } from "@/lib/ai/user-context";
 import { getOverview, updateResolutionNode } from "@/lib/data/repository";
 import {
   combineResolutionNotes,
@@ -77,11 +77,18 @@ export async function POST(req: NextRequest) {
   if (isGeminiConfigured()) {
     try {
       const client = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY! });
-      const memoryContext = formatMemoryPromptSection(overview.profile);
+      const sharedContext = buildSharedUserContext(overview, {
+        includeRoutine: true,
+        includeTodayEvents: false,
+        includeHabits: true,
+        includeResolutions: false,
+        includeSavings: true,
+        includeJournal: false,
+      });
       const prompt = `Você é o Ciro, um assistente pessoal direto, prático e motivador.
 O usuário quer dicas práticas e acionáveis de COMO resolver a sub-meta abaixo para avançar na rota dele.
 
-${memoryContext}
+${sharedContext}
 
 Quadro: "${board?.title ?? "Resoluções"}"
 Sub-meta: "${node.title}"

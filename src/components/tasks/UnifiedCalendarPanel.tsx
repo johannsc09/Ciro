@@ -11,7 +11,9 @@ import {
   FileText,
   Pencil,
   Plus,
+  Repeat,
   Sparkles,
+  Trash2,
   Wallet,
   X,
   XCircle,
@@ -27,6 +29,14 @@ import {
   ROUTINE_DAYS,
   timeToMinutes,
 } from "@/lib/routine/helpers";
+import {
+  formatRecurrenceSummary,
+  isCalendarEventActiveOnDate,
+  isCalendarEventRecurring,
+  isRoutineBlockActiveOnDate,
+  isTaskActiveOnDate,
+  isTaskRecurring,
+} from "@/lib/recurrence";
 import type {
   CalendarEvent,
   RoutineBlock,
@@ -39,6 +49,7 @@ import {
   type CalendarEditingTarget,
   type CalendarModalDefaults,
 } from "./CalendarItemModal";
+import { RecurrenceScopeModal } from "./RecurrenceScopeModal";
 import { RoutineBreakerModal } from "./RoutineBreakerModal";
 
 const MONTHS_PT = [
@@ -56,7 +67,7 @@ const MONTHS_PT = [
   "Dezembro",
 ];
 
-const HOUR_HEIGHT = 54;
+const HOUR_HEIGHT = 64;
 
 interface DayTimedItem {
   id: string;
@@ -68,6 +79,7 @@ interface DayTimedItem {
   notes?: string | null;
   completed: boolean;
   isNotDone: boolean;
+  isRecurring: boolean;
   isRoutineBreaker?: boolean;
   badge: string;
   rawRoutine?: RoutineBlock;
@@ -83,6 +95,7 @@ interface DayAllDayItem {
   notes?: string | null;
   completed: boolean;
   isNotDone: boolean;
+  isRecurring: boolean;
   isRoutineBreaker?: boolean;
   badge: string;
   rawEvent?: CalendarEvent;
@@ -160,8 +173,7 @@ function layoutDayTimedItems(items: DayTimedItem[]): PositionedTimedItem[] {
 }
 
 export function UnifiedCalendarPanel() {
-  const { data, openFinancesTab, setTasksSubTab, setTaskStatusOptimistic } =
-    useTony();
+  const { data, openFinancesTab, setTasksSubTab } = useTony();
   const {
     blocks,
     habits,
@@ -171,18 +183,26 @@ export function UnifiedCalendarPanel() {
     findConflicts,
     createBlocks,
     updateBlock,
+    updateBlockWithScope,
     toggleBlockCompletion,
-    deleteBlock,
+    deleteBlockWithScope,
   } = useRoutine();
   const {
     events,
     tasks,
+    getTaskStatusOnDate,
+    getTaskNoteOnDate,
+    setTaskStatusForDate,
     createEvent,
     updateEvent,
+    updateEventWithScope,
     deleteEvent,
+    deleteEventWithScope,
     createCalendarTask,
     updateCalendarTask,
+    updateTaskWithScope,
     deleteCalendarTask,
+    deleteTaskWithScope,
   } = useCalendar();
   const { formatDate, formatTime, formatTimeRange, formatCurrency } =
     useFormatters();
@@ -208,6 +228,14 @@ export function UnifiedCalendarPanel() {
 
   const [breakerOpen, setBreakerOpen] = useState(false);
 
+  // Modal de escopo ao clicar no botao discreto de excluir de um bloco recorrente
+  const [pendingScopeDelete, setPendingScopeDelete] = useState<
+    | { source: "routine"; block: RoutineBlock }
+    | { source: "event"; event: CalendarEvent }
+    | { source: "task"; task: TaskItem }
+    | null
+  >(null);
+
   // Popover/modal rapido de detalhe + observacoes + "Nao concluida"
   const [quickDetail, setQuickDetail] = useState<
     | { source: "routine"; block: RoutineBlock }
@@ -217,8 +245,17 @@ export function UnifiedCalendarPanel() {
   >(null);
   const [quickNoteDraft, setQuickNoteDraft] = useState("");
   const [savingQuickNote, setSavingQuickNote] = useState(false);
+  const quickNoteInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const timelineScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!quickDetail) return;
+    const id = setTimeout(() => {
+      quickNoteInputRef.current?.focus();
+    }, 30);
+    return () => clearTimeout(id);
+  }, [quickDetail]);
 
   useEffect(() => {
     const id = setInterval(() => {
@@ -229,14 +266,12 @@ export function UnifiedCalendarPanel() {
 
   const buildItemsForDate = useMemo(() => {
     return (dateKey: string): { timed: DayTimedItem[]; allDay: DayAllDayItem[] } => {
-      const wd = getWeekdayFromKey(dateKey);
-      const [, mm, dd] = dateKey.split("-");
       const timed: DayTimedItem[] = [];
       const allDay: DayAllDayItem[] = [];
 
-      // 1. Blocos recorrentes semanais
+      // 1. Blocos recorrentes (diario, semanal, mensal, anual com limite e exclusoes)
       for (const b of blocks) {
-        if (b.dayOfWeek !== wd) continue;
+        if (!isRoutineBlockActiveOnDate(b, dateKey)) continue;
         const done = isCompletedOnDate(b.id, dateKey);
         timed.push({
           id: b.id,
@@ -248,17 +283,16 @@ export function UnifiedCalendarPanel() {
           notes: b.notes,
           completed: done,
           isNotDone: false,
+          isRecurring: true,
           badge: "Rotina",
           rawRoutine: b,
         });
       }
 
-      // 2. Eventos pontuais e Aniversarios (repeticao anual)
+      // 2. Eventos (pontuais ou recorrentes) e Aniversarios
       for (const ev of events) {
-        const [, em, ed] = ev.eventDate.split("-");
-        const matches =
-          ev.kind === "birthday" ? em === mm && ed === dd : ev.eventDate === dateKey;
-        if (!matches) continue;
+        if (!isCalendarEventActiveOnDate(ev, dateKey)) continue;
+        const recurring = isCalendarEventRecurring(ev);
         if (ev.kind === "birthday" || ev.allDay || !ev.startTime || !ev.endTime) {
           allDay.push({
             id: ev.id,
@@ -268,6 +302,7 @@ export function UnifiedCalendarPanel() {
             notes: ev.notes,
             completed: ev.completed,
             isNotDone: false,
+            isRecurring: recurring,
             badge: ev.kind === "birthday" ? "Aniversário" : "Dia inteiro",
             rawEvent: ev,
           });
@@ -282,15 +317,19 @@ export function UnifiedCalendarPanel() {
             notes: ev.notes,
             completed: ev.completed,
             isNotDone: false,
+            isRecurring: recurring,
             badge: "Evento",
             rawEvent: ev,
           });
         }
       }
 
-      // 3. Tarefas da data (com ou sem horario)
+      // 3. Tarefas da data (pontuais ou recorrentes, com ou sem horario)
       for (const t of tasks) {
-        if (t.dueDate !== dateKey) continue;
+        if (!isTaskActiveOnDate(t, dateKey)) continue;
+        const recurring = isTaskRecurring(t);
+        const effStatus = getTaskStatusOnDate(t, dateKey);
+        const effNote = getTaskNoteOnDate(t, dateKey);
         const color: RoutineColorVariant = t.isRoutineBreaker
           ? "amber"
           : t.priority === "high"
@@ -306,9 +345,10 @@ export function UnifiedCalendarPanel() {
             startTime: t.startTime,
             endTime: t.endTime,
             color,
-            notes: t.statusNote ?? t.description ?? null,
-            completed: t.status === "done",
-            isNotDone: t.status === "not_done",
+            notes: effNote,
+            completed: effStatus === "done",
+            isNotDone: effStatus === "not_done",
+            isRecurring: recurring,
             isRoutineBreaker: t.isRoutineBreaker,
             badge: t.isRoutineBreaker ? "2x pts" : "Tarefa",
             rawTask: t,
@@ -319,9 +359,10 @@ export function UnifiedCalendarPanel() {
             source: "task",
             title: t.title,
             color,
-            notes: t.statusNote ?? t.description ?? null,
-            completed: t.status === "done",
-            isNotDone: t.status === "not_done",
+            notes: effNote,
+            completed: effStatus === "done",
+            isNotDone: effStatus === "not_done",
+            isRecurring: recurring,
             isRoutineBreaker: t.isRoutineBreaker,
             badge: t.isRoutineBreaker ? "2x pts" : "Tarefa",
             rawTask: t,
@@ -331,7 +372,14 @@ export function UnifiedCalendarPanel() {
 
       return { timed, allDay };
     };
-  }, [blocks, events, isCompletedOnDate, tasks]);
+  }, [
+    blocks,
+    events,
+    getTaskNoteOnDate,
+    getTaskStatusOnDate,
+    isCompletedOnDate,
+    tasks,
+  ]);
 
   const monthCells = useMemo(() => {
     const firstWeekday = new Date(viewYear, viewMonth, 1).getDay();
@@ -454,7 +502,7 @@ export function UnifiedCalendarPanel() {
     } else if (target.source === "event") {
       setQuickNoteDraft(target.event.notes ?? "");
     } else {
-      setQuickNoteDraft(target.task.statusNote ?? target.task.description ?? "");
+      setQuickNoteDraft(getTaskNoteOnDate(target.task, selectedDate) ?? "");
     }
   };
 
@@ -465,6 +513,14 @@ export function UnifiedCalendarPanel() {
       await updateBlock(quickDetail.block.id, { notes: quickNoteDraft });
     } else if (quickDetail.source === "event") {
       await updateEvent(quickDetail.event.id, { notes: quickNoteDraft });
+    } else if (isTaskRecurring(quickDetail.task)) {
+      const curStatus = getTaskStatusOnDate(quickDetail.task, selectedDate);
+      await setTaskStatusForDate(
+        quickDetail.task,
+        selectedDate,
+        curStatus,
+        quickNoteDraft.trim() || null
+      );
     } else {
       await updateCalendarTask(quickDetail.task.id, {
         statusNote: quickNoteDraft.trim() || null,
@@ -477,8 +533,9 @@ export function UnifiedCalendarPanel() {
   const handleMarkQuickTaskNotDone = async () => {
     if (!quickDetail || quickDetail.source !== "task") return;
     setSavingQuickNote(true);
-    await setTaskStatusOptimistic(
-      quickDetail.task.id,
+    await setTaskStatusForDate(
+      quickDetail.task,
+      selectedDate,
       "not_done",
       quickNoteDraft.trim() || null
     );
@@ -492,10 +549,36 @@ export function UnifiedCalendarPanel() {
     } else if (item.source === "event" && item.rawEvent) {
       void updateEvent(item.rawEvent.id, { completed: !item.rawEvent.completed });
     } else if (item.source === "task" && item.rawTask) {
-      void setTaskStatusOptimistic(
-        item.rawTask.id,
-        item.rawTask.status === "done" ? "todo" : "done"
+      void setTaskStatusForDate(
+        item.rawTask,
+        selectedDate,
+        item.completed ? "todo" : "done"
       );
+    }
+  };
+
+  const handleQuickDeleteTarget = (
+    target:
+      | { source: "routine"; block: RoutineBlock }
+      | { source: "event"; event: CalendarEvent }
+      | { source: "task"; task: TaskItem }
+  ) => {
+    if (target.source === "routine") {
+      setPendingScopeDelete(target);
+      return;
+    }
+    if (target.source === "event") {
+      if (isCalendarEventRecurring(target.event)) {
+        setPendingScopeDelete(target);
+      } else {
+        void deleteEvent(target.event);
+      }
+      return;
+    }
+    if (isTaskRecurring(target.task)) {
+      setPendingScopeDelete(target);
+    } else {
+      void deleteCalendarTask(target.task);
     }
   };
 
@@ -507,13 +590,13 @@ export function UnifiedCalendarPanel() {
 
   return (
     <div className="w-full min-w-0 space-y-4 overflow-x-hidden">
-      {/* Banner IA Quebrar a Rotina (2x pontos) */}
-      <div className="ciro-reveal ciro-reveal-2 flex w-full min-w-0 flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
-        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+      {/* Banner IA Quebrar a Rotina (2x pontos) - empilhado no celular, lado a lado no desktop */}
+      <div className="ciro-reveal ciro-reveal-2 flex w-full min-w-0 flex-col items-stretch gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 flex-1 items-start gap-2.5 sm:items-center">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
             <Sparkles aria-hidden={true} className="h-4 w-4" />
           </div>
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-semibold text-[var(--ink-primary)]">
                 Rotina repetitiva?
@@ -522,7 +605,7 @@ export function UnifiedCalendarPanel() {
                 2x pontos
               </span>
             </div>
-            <p className="text-xs text-[var(--ink-secondary)]">
+            <p className="mt-0.5 break-words text-xs leading-relaxed text-[var(--ink-secondary)] [overflow-wrap:anywhere]">
               Peça ao Ciro uma atividade sob medida para sair do piloto automático em uma janela livre.
             </p>
           </div>
@@ -531,10 +614,11 @@ export function UnifiedCalendarPanel() {
         <button
           type="button"
           onClick={() => setBreakerOpen(true)}
-          className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-semibold text-[var(--accent-ink)] transition hover:bg-[var(--accent-hover)]"
+          className="inline-flex min-h-[38px] w-full shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-semibold text-[var(--accent-ink)] transition hover:bg-[var(--accent-hover)] sm:w-auto"
         >
           <Sparkles aria-hidden={true} className="h-3.5 w-3.5" />
-          <span>Quebrar a rotina com o Ciro</span>
+          <span className="sm:hidden">Quebrar rotina</span>
+          <span className="hidden sm:inline">Quebrar a rotina com o Ciro</span>
         </button>
       </div>
 
@@ -809,9 +893,10 @@ export function UnifiedCalendarPanel() {
                           type="button"
                           onClick={() => {
                             if (item.rawTask) {
-                              void setTaskStatusOptimistic(
-                                item.rawTask.id,
-                                item.rawTask.status === "done" ? "todo" : "done"
+                              void setTaskStatusForDate(
+                                item.rawTask,
+                                selectedDate,
+                                item.completed ? "todo" : "done"
                               );
                             } else if (item.rawEvent) {
                               void updateEvent(item.rawEvent.id, {
@@ -883,6 +968,27 @@ export function UnifiedCalendarPanel() {
                         >
                           {item.badge}
                         </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (item.rawTask) {
+                            handleQuickDeleteTarget({
+                              source: "task",
+                              task: item.rawTask,
+                            });
+                          } else if (item.rawEvent) {
+                            handleQuickDeleteTarget({
+                              source: "event",
+                              event: item.rawEvent,
+                            });
+                          }
+                        }}
+                        aria-label={`Excluir ${item.title}`}
+                        className="ml-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[var(--ink-muted)] opacity-65 transition hover:bg-[var(--clay-bg)] hover:text-[var(--clay-ink)] hover:opacity-100"
+                      >
+                        <Trash2 aria-hidden={true} className="h-3 w-3" />
                       </button>
                     </div>
                   );
@@ -1004,7 +1110,7 @@ export function UnifiedCalendarPanel() {
                     {positionedTimed.map(({ item, col, totalCols, startMin, endMin }) => {
                       const top = (startMin / 60) * HOUR_HEIGHT + 2;
                       const height = Math.max(
-                        38,
+                        56,
                         ((endMin - startMin) / 60) * HOUR_HEIGHT - 4
                       );
                       const widthPct = 100 / totalCols;
@@ -1067,11 +1173,40 @@ export function UnifiedCalendarPanel() {
                             borderColor: cMeta.borderVar,
                             borderLeftColor: cMeta.barVar,
                           }}
-                          className={`pointer-events-auto absolute z-10 overflow-hidden rounded-xl border border-l-[3px] px-2.5 py-1.5 text-left backdrop-blur-[3px] transition hover:brightness-105 ${
+                          className={`group pointer-events-auto absolute z-10 overflow-hidden rounded-xl border border-l-[3px] px-2.5 py-1.5 text-left backdrop-blur-[3px] transition hover:brightness-105 ${
                             item.completed ? "opacity-75" : ""
                           }`}
                         >
-                          <div className="flex h-full min-w-0 items-start gap-2">
+                          {/* Botao discreto de excluir no canto superior direito */}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (item.rawRoutine) {
+                                handleQuickDeleteTarget({
+                                  source: "routine",
+                                  block: item.rawRoutine,
+                                });
+                              } else if (item.rawEvent) {
+                                handleQuickDeleteTarget({
+                                  source: "event",
+                                  event: item.rawEvent,
+                                });
+                              } else if (item.rawTask) {
+                                handleQuickDeleteTarget({
+                                  source: "task",
+                                  task: item.rawTask,
+                                });
+                              }
+                            }}
+                            aria-label={`Excluir ${item.title}`}
+                            title="Excluir"
+                            className="absolute right-1.5 top-1.5 z-20 flex h-6 w-6 items-center justify-center rounded-lg text-[var(--ink-muted)] opacity-55 transition hover:bg-[var(--clay-bg)] hover:text-[var(--clay-ink)] hover:opacity-100 focus:opacity-100"
+                          >
+                            <Trash2 aria-hidden={true} className="h-3 w-3" />
+                          </button>
+
+                          <div className="flex h-full min-w-0 items-start gap-2 pr-6">
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1132,18 +1267,36 @@ export function UnifiedCalendarPanel() {
                               </div>
                               <div
                                 style={{ color: cMeta.inkVar }}
-                                className="truncate text-[11px] font-medium tabular-nums"
+                                className="flex min-w-0 items-center gap-1 truncate text-[11px] font-medium tabular-nums"
                               >
-                                {formatTimeRange(item.startTime, item.endTime)}
-                                {item.isNotDone ? " · Não concluída" : ""}
+                                <span className="truncate">
+                                  {formatTimeRange(item.startTime, item.endTime)}
+                                  {item.isNotDone ? " · Não concluída" : ""}
+                                </span>
+                                {item.isRecurring && (
+                                  <Repeat
+                                    aria-hidden={true}
+                                    className="h-2.5 w-2.5 shrink-0 opacity-75"
+                                  />
+                                )}
                               </div>
-                              {height >= 64 && item.notes?.trim() && (
-                                <div className="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] text-[var(--ink-secondary)]">
+                              {item.notes?.trim() ? (
+                                <div className="mt-0.5 flex min-w-0 items-center gap-1 text-[10px] text-[var(--ink-secondary)]">
                                   <FileText
                                     aria-hidden={true}
-                                    className="h-3 w-3 shrink-0 opacity-75"
+                                    className="h-2.5 w-2.5 shrink-0 opacity-75"
                                   />
                                   <span className="truncate">{item.notes}</span>
+                                </div>
+                              ) : (
+                                <div className="mt-0.5 flex min-w-0 items-center gap-1 text-[10px] text-[var(--ink-muted)] opacity-75 transition group-hover:opacity-100">
+                                  <FileText
+                                    aria-hidden={true}
+                                    className="h-2.5 w-2.5 shrink-0 opacity-65"
+                                  />
+                                  <span className="truncate italic">
+                                    Adicionar nota...
+                                  </span>
                                 </div>
                               )}
                             </div>
@@ -1185,12 +1338,12 @@ export function UnifiedCalendarPanel() {
                   </h3>
                   <p className="mt-0.5 text-xs tabular-nums text-[var(--ink-secondary)]">
                     {quickDetail.source === "routine"
-                      ? `Rotina semanal · ${formatTimeRange(quickDetail.block.startTime, quickDetail.block.endTime)}`
+                      ? `${formatRecurrenceSummary(quickDetail.block, formatDate, quickDetail.block.recurrenceStartDate, "weekly", quickDetail.block.dayOfWeek)} · ${formatTimeRange(quickDetail.block.startTime, quickDetail.block.endTime)}`
                       : quickDetail.source === "event"
                         ? quickDetail.event.kind === "birthday"
                           ? `Aniversário · ${formatDate(quickDetail.event.eventDate)} (anual)`
-                          : `Evento · ${quickDetail.event.allDay ? "Dia inteiro" : formatTimeRange(quickDetail.event.startTime, quickDetail.event.endTime)}`
-                        : `Tarefa · ${quickDetail.task.startTime ? formatTimeRange(quickDetail.task.startTime, quickDetail.task.endTime) : "Sem horário"}${quickDetail.task.isRoutineBreaker ? " · 2x pts" : ""}`}
+                          : `Evento · ${quickDetail.event.allDay ? "Dia inteiro" : formatTimeRange(quickDetail.event.startTime, quickDetail.event.endTime)}${isCalendarEventRecurring(quickDetail.event) ? ` · ${formatRecurrenceSummary(quickDetail.event, formatDate, quickDetail.event.eventDate)}` : ""}`
+                        : `Tarefa · ${quickDetail.task.startTime ? formatTimeRange(quickDetail.task.startTime, quickDetail.task.endTime) : "Sem horário"}${isTaskRecurring(quickDetail.task) ? ` · ${formatRecurrenceSummary(quickDetail.task, formatDate, quickDetail.task.dueDate)}` : ""}${quickDetail.task.isRoutineBreaker ? " · 2x pts" : ""}`}
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
@@ -1199,13 +1352,25 @@ export function UnifiedCalendarPanel() {
                     onClick={() => {
                       const target = quickDetail;
                       setQuickDetail(null);
-                      setEditingTarget(target);
+                      setEditingTarget({ ...target, occurrenceDate: selectedDate });
                       setItemModalOpen(true);
                     }}
                     aria-label="Editar detalhes completos"
                     className="flex h-8 w-8 items-center justify-center rounded-xl text-[var(--ink-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
                   >
                     <Pencil aria-hidden={true} className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = quickDetail;
+                      setQuickDetail(null);
+                      handleQuickDeleteTarget(target);
+                    }}
+                    aria-label="Excluir item"
+                    className="flex h-8 w-8 items-center justify-center rounded-xl text-[var(--ink-secondary)] transition hover:bg-[var(--clay-bg)] hover:text-[var(--clay-ink)]"
+                  >
+                    <Trash2 aria-hidden={true} className="h-4 w-4" />
                   </button>
                   <button
                     type="button"
@@ -1227,6 +1392,7 @@ export function UnifiedCalendarPanel() {
                     Observação / Nota
                   </label>
                   <textarea
+                    ref={quickNoteInputRef}
                     id="quick-detail-note"
                     rows={3}
                     value={quickNoteDraft}
@@ -1278,15 +1444,43 @@ export function UnifiedCalendarPanel() {
         findRoutineConflicts={findConflicts}
         onClose={() => setItemModalOpen(false)}
         onCreateRoutine={createBlocks}
-        onUpdateRoutine={updateBlock}
-        onDeleteRoutine={deleteBlock}
+        onUpdateRoutine={updateBlockWithScope}
+        onDeleteRoutine={deleteBlockWithScope}
         onCreateEvent={createEvent}
-        onUpdateEvent={updateEvent}
-        onDeleteEvent={deleteEvent}
+        onUpdateEvent={updateEventWithScope}
+        onDeleteEvent={deleteEventWithScope}
         onCreateTask={createCalendarTask}
-        onUpdateTask={updateCalendarTask}
-        onDeleteTask={deleteCalendarTask}
+        onUpdateTask={updateTaskWithScope}
+        onDeleteTask={deleteTaskWithScope}
       />
+
+      {/* Modal de escopo ao excluir rapidamente um bloco recorrente */}
+      {pendingScopeDelete && (
+        <RecurrenceScopeModal
+          open={true}
+          mode="delete"
+          itemTitle={
+            pendingScopeDelete.source === "routine"
+              ? pendingScopeDelete.block.title
+              : pendingScopeDelete.source === "event"
+                ? pendingScopeDelete.event.title
+                : pendingScopeDelete.task.title
+          }
+          occurrenceDate={selectedDate}
+          onClose={() => setPendingScopeDelete(null)}
+          onConfirm={async (scope) => {
+            const target = pendingScopeDelete;
+            setPendingScopeDelete(null);
+            if (target.source === "routine") {
+              await deleteBlockWithScope(target.block, selectedDate, scope);
+            } else if (target.source === "event") {
+              await deleteEventWithScope(target.event, selectedDate, scope);
+            } else {
+              await deleteTaskWithScope(target.task, selectedDate, scope);
+            }
+          }}
+        />
+      )}
 
       {/* Modal de IA Quebrar a Rotina (2x pontos) */}
       <RoutineBreakerModal

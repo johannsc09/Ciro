@@ -12,6 +12,7 @@ import {
   getSaoPauloNowInfo,
   ROUTINE_COLOR_META,
 } from "@/lib/routine/helpers";
+import { isCalendarEventActiveOnDate } from "@/lib/recurrence";
 import { RoutineBlockCard } from "@/components/tasks/RoutineBlockCard";
 
 export function NowRoutineCard() {
@@ -46,20 +47,20 @@ export function NowRoutineCard() {
   );
 
   const todayKey = nowInfo.dateKey;
-  const [, todayMM, todayDD] = todayKey.split("-");
 
   const todayBirthdays = useMemo(
     () =>
-      events.filter((e) => {
-        if (e.kind !== "birthday") return false;
-        const [, em, ed] = e.eventDate.split("-");
-        return em === todayMM && ed === todayDD;
-      }),
-    [events, todayDD, todayMM]
+      events.filter(
+        (e) => e.kind === "birthday" && isCalendarEventActiveOnDate(e, todayKey)
+      ),
+    [events, todayKey]
   );
 
   const todaySpecialEvents = useMemo(
-    () => events.filter((e) => e.kind === "event" && e.eventDate === todayKey),
+    () =>
+      events.filter(
+        (e) => e.kind === "event" && isCalendarEventActiveOnDate(e, todayKey)
+      ),
     [events, todayKey]
   );
 

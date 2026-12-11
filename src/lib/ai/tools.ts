@@ -320,6 +320,37 @@ const TOOL_SPECS: ToolSpec[] = [
           description:
             "Use true quando criar uma atividade sugerida para quebrar a rotina repetitiva (vale 2x pontos, até 1 por dia).",
         },
+        recurrence_frequency: {
+          type: "string",
+          enum: ["none", "daily", "weekly", "monthly", "yearly"],
+          description: "Frequência opcional de repetição da tarefa (padrão 'none').",
+        },
+        recurrence_interval: {
+          type: "number",
+          description: "Intervalo opcional (ex: 2 = a cada 2 semanas). Padrão 1.",
+        },
+        recurrence_weekdays: {
+          type: "array",
+          items: { type: "number" },
+          description: "Dias da semana (0=Dom..6=Sáb) quando recurrence_frequency='weekly'.",
+        },
+        recurrence_end_date: {
+          type: "string",
+          description: "Data final opcional YYYY-MM-DD para encerrar a repetição.",
+        },
+        recurrence_count: {
+          type: "number",
+          description: "Número máximo opcional de ocorrências.",
+        },
+        recurrence_duration_value: {
+          type: "number",
+          description: "Duração opcional da repetição (ex: 3 para 'por 3 meses').",
+        },
+        recurrence_duration_unit: {
+          type: "string",
+          enum: ["days", "weeks", "months", "years"],
+          description: "Unidade da duração da repetição.",
+        },
       },
       required: ["title"],
     },
@@ -368,6 +399,19 @@ const TOOL_SPECS: ToolSpec[] = [
           enum: ["peach", "sage", "slate", "amber", "lavender", "neutral"],
         },
         notes: { type: "string", description: "Observações ou ideia de presente (opcional)." },
+        recurrence_frequency: {
+          type: "string",
+          enum: ["none", "daily", "weekly", "monthly", "yearly"],
+          description: "Frequência opcional (padrão 'none' para evento, 'yearly' para aniversário).",
+        },
+        recurrence_interval: { type: "number" },
+        recurrence_end_date: { type: "string", description: "Data final YYYY-MM-DD opcional." },
+        recurrence_count: { type: "number" },
+        recurrence_duration_value: { type: "number" },
+        recurrence_duration_unit: {
+          type: "string",
+          enum: ["days", "weeks", "months", "years"],
+        },
       },
       required: ["kind", "title", "event_date"],
     },
@@ -833,6 +877,33 @@ const TOOL_SPECS: ToolSpec[] = [
           description:
             "Padrão false. Só passe true após avisar o usuário sobre um conflito de horário e ele confirmar que deseja manter os blocos lado a lado.",
         },
+        recurrence_frequency: {
+          type: "string",
+          enum: ["daily", "weekly", "monthly", "yearly"],
+          description: "Frequência da rotina (padrão 'weekly').",
+        },
+        recurrence_interval: { type: "number", description: "Intervalo opcional (padrão 1)." },
+        recurrence_start_date: {
+          type: "string",
+          description: "Data de início YYYY-MM-DD (padrão: hoje).",
+        },
+        recurrence_end_date: {
+          type: "string",
+          description: "Data final YYYY-MM-DD para encerrar a rotina (opcional).",
+        },
+        recurrence_count: {
+          type: "number",
+          description: "Número máximo de ocorrências antes de encerrar (opcional).",
+        },
+        recurrence_duration_value: {
+          type: "number",
+          description: "Duração da repetição (ex: 2 para 'por 2 meses').",
+        },
+        recurrence_duration_unit: {
+          type: "string",
+          enum: ["days", "weeks", "months", "years"],
+          description: "Unidade da duração ('days', 'weeks', 'months', 'years').",
+        },
       },
       required: ["title", "days_of_week", "start_time", "end_time"],
     },
@@ -1064,6 +1135,19 @@ const createTaskSchema = z.object({
   start_time: z.string().nullable().optional(),
   end_time: z.string().nullable().optional(),
   is_routine_breaker: z.boolean().default(false),
+  recurrence_frequency: z
+    .enum(["none", "daily", "weekly", "monthly", "yearly"])
+    .optional(),
+  recurrence_interval: z.coerce.number().int().min(1).max(365).optional(),
+  recurrence_weekdays: z
+    .array(z.coerce.number().int().min(0).max(6))
+    .optional(),
+  recurrence_end_date: z.string().nullable().optional(),
+  recurrence_count: z.coerce.number().int().min(1).max(1000).optional(),
+  recurrence_duration_value: z.coerce.number().int().min(1).max(999).optional(),
+  recurrence_duration_unit: z
+    .enum(["days", "weeks", "months", "years"])
+    .optional(),
 });
 
 const updateTaskSchema = z.object({
@@ -1084,6 +1168,16 @@ const createCalendarEventSchema = z.object({
     .enum(["peach", "sage", "slate", "amber", "lavender", "neutral"])
     .optional(),
   notes: z.string().nullable().optional(),
+  recurrence_frequency: z
+    .enum(["none", "daily", "weekly", "monthly", "yearly"])
+    .optional(),
+  recurrence_interval: z.coerce.number().int().min(1).max(365).optional(),
+  recurrence_end_date: z.string().nullable().optional(),
+  recurrence_count: z.coerce.number().int().min(1).max(1000).optional(),
+  recurrence_duration_value: z.coerce.number().int().min(1).max(999).optional(),
+  recurrence_duration_unit: z
+    .enum(["days", "weeks", "months", "years"])
+    .optional(),
 });
 
 const reminderSchema = z.object({
@@ -1198,6 +1292,17 @@ const createRoutineBlockSchema = z.object({
   linked_habit_name: z.string().optional(),
   linked_resolution_title: z.string().optional(),
   allow_overlap: z.boolean().default(false),
+  recurrence_frequency: z
+    .enum(["daily", "weekly", "monthly", "yearly"])
+    .optional(),
+  recurrence_interval: z.coerce.number().int().min(1).max(365).optional(),
+  recurrence_start_date: z.string().nullable().optional(),
+  recurrence_end_date: z.string().nullable().optional(),
+  recurrence_count: z.coerce.number().int().min(1).max(1000).optional(),
+  recurrence_duration_value: z.coerce.number().int().min(1).max(999).optional(),
+  recurrence_duration_unit: z
+    .enum(["days", "weeks", "months", "years"])
+    .optional(),
 });
 
 const toggleRoutineBlockSchema = z.object({
@@ -1925,6 +2030,14 @@ export async function executeTool(
         parsed.end_time && isValidTimeHHMM(parsed.end_time)
           ? normalizeTimeHHMM(parsed.end_time)
           : null;
+      const taskRecEndType = parsed.recurrence_duration_value &&
+        parsed.recurrence_duration_unit
+        ? "duration"
+        : parsed.recurrence_end_date
+          ? "until"
+          : parsed.recurrence_count
+            ? "count"
+            : "never";
       const task = await createTask(userId, {
         title: parsed.title,
         description: parsed.description,
@@ -1934,6 +2047,22 @@ export async function executeTool(
         startTime: cleanStart,
         endTime: cleanEnd,
         isRoutineBreaker: parsed.is_routine_breaker,
+        ...(parsed.recurrence_frequency && parsed.recurrence_frequency !== "none"
+          ? {
+              recurrenceFrequency: parsed.recurrence_frequency,
+              recurrenceInterval: parsed.recurrence_interval ?? 1,
+              recurrenceWeekdays: parsed.recurrence_weekdays as
+                | RoutineDayOfWeek[]
+                | undefined,
+              recurrenceStartDate:
+                parsed.due_date ?? getSaoPauloNowInfo().dateKey,
+              recurrenceEndType: taskRecEndType,
+              recurrenceEndDate: parsed.recurrence_end_date ?? null,
+              recurrenceCount: parsed.recurrence_count ?? null,
+              recurrenceDurationValue: parsed.recurrence_duration_value ?? null,
+              recurrenceDurationUnit: parsed.recurrence_duration_unit ?? null,
+            }
+          : {}),
       });
       overview.tasks.unshift(task);
       return {
@@ -2037,6 +2166,14 @@ export async function executeTool(
         parsed.end_time && isValidTimeHHMM(parsed.end_time)
           ? normalizeTimeHHMM(parsed.end_time)
           : null;
+      const evRecEndType =
+        parsed.recurrence_duration_value && parsed.recurrence_duration_unit
+          ? "duration"
+          : parsed.recurrence_end_date
+            ? "until"
+            : parsed.recurrence_count
+              ? "count"
+              : "never";
       const created = await createCalendarEvent(userId, {
         kind: parsed.kind,
         title: parsed.title,
@@ -2049,6 +2186,18 @@ export async function executeTool(
             : Boolean(parsed.all_day ?? !startTime),
         colorVariant: parsed.color_variant as RoutineColorVariant | undefined,
         notes: parsed.notes ?? null,
+        ...(parsed.recurrence_frequency
+          ? {
+              recurrenceFrequency: parsed.recurrence_frequency,
+              recurrenceInterval: parsed.recurrence_interval ?? 1,
+              recurrenceStartDate: parsed.event_date,
+              recurrenceEndType: evRecEndType,
+              recurrenceEndDate: parsed.recurrence_end_date ?? null,
+              recurrenceCount: parsed.recurrence_count ?? null,
+              recurrenceDurationValue: parsed.recurrence_duration_value ?? null,
+              recurrenceDurationUnit: parsed.recurrence_duration_unit ?? null,
+            }
+          : {}),
       });
       invalidateOverviewCache();
       return {
@@ -3591,13 +3740,55 @@ export async function executeTool(
     case "update_profile_preferences": {
       const parsed = updateProfilePreferencesSchema.parse(rawArgs);
       let nextMemory: string | undefined = parsed.ai_memory;
+      let memorySkippedReason: string | null = null;
       if (parsed.append_memory?.trim()) {
-        const overview = await loadOverview();
-        const existingMem = (overview.profile.aiMemory ?? "").trim();
-        const addition = parsed.append_memory.trim();
-        nextMemory = existingMem
-          ? `${existingMem}\n${addition}`.slice(0, 3000)
-          : addition.slice(0, 3000);
+        const addition = parsed.append_memory.trim().replace(/\s+/g, " ");
+        const sensitivePattern =
+          /\b(senha|password|pin\s*[:=]|cvv|cpf\s*[:=]?\s*\d{3}\.?\d{3}\.?\d{3}-?\d{2}|\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4})\b/i;
+        if (sensitivePattern.test(addition)) {
+          memorySkippedReason = "Informação sensível ignorada por segurança.";
+        } else {
+          const overview = await loadOverview();
+          const existingMem = (overview.profile.aiMemory ?? "").trim();
+          const existingLines = existingMem
+            .split(/\r?\n/)
+            .map((l) => normalizeDedupeText(l))
+            .filter(Boolean);
+          const normAddition = normalizeDedupeText(addition);
+          const alreadyExists =
+            normAddition.length > 0 &&
+            existingLines.some(
+              (line) =>
+                line === normAddition ||
+                (normAddition.length >= 12 && line.includes(normAddition))
+            );
+          if (alreadyExists) {
+            memorySkippedReason = "Informação já registrada na memória.";
+          } else {
+            const combined = existingMem
+              ? `${existingMem}\n${addition}`
+              : addition;
+            nextMemory =
+              combined.length <= 3000
+                ? combined
+                : combined.slice(combined.length - 3000);
+          }
+        }
+      }
+
+      const hasOtherUpdate =
+        parsed.display_name !== undefined ||
+        parsed.ai_tone !== undefined ||
+        parsed.daily_calorie_goal !== undefined ||
+        parsed.daily_protein_goal !== undefined ||
+        parsed.daily_carbs_goal !== undefined ||
+        parsed.daily_fat_goal !== undefined ||
+        parsed.focus_modules !== undefined;
+
+      if (nextMemory === undefined && !hasOtherUpdate && memorySkippedReason) {
+        return {
+          result: { ok: true, skipped: true, message: memorySkippedReason },
+        };
       }
 
       const updated = await updateUserProfile(userId, {
@@ -3621,6 +3812,9 @@ export async function executeTool(
         parsed.daily_carbs_goal !== undefined ||
         parsed.daily_fat_goal !== undefined;
       const isFocusChange = parsed.focus_modules !== undefined;
+      const isMemoryAppend = Boolean(
+        parsed.append_memory?.trim() && nextMemory !== undefined && !isDietChange && !isFocusChange
+      );
 
       return {
         result: { ok: true, profile: updated },
@@ -3632,12 +3826,16 @@ export async function executeTool(
             ? "Metas da dieta atualizadas"
             : isFocusChange
               ? "Focos da aba Agora atualizados"
-              : "Preferências do Ciro salvas",
+              : isMemoryAppend
+                ? "Contexto salvo na Memória do Ciro"
+                : "Preferências do Ciro salvas",
           subtitle: isDietChange
             ? `${updated.dailyCalorieGoal} kcal • P:${updated.dailyProteinGoal}g C:${updated.dailyCarbsGoal}g G:${updated.dailyFatGoal}g`
             : isFocusChange
               ? `${(updated.focusModules ?? []).length} módulos em destaque`
-              : `Nome: ${updated.displayName} • Tom: ${updated.aiTone ?? "equilibrado"}`,
+              : isMemoryAppend
+                ? parsed.append_memory!.trim().slice(0, 90)
+                : `Nome: ${updated.displayName} • Tom: ${updated.aiTone ?? "equilibrado"}`,
           badge: isDietChange
             ? `${updated.dailyCalorieGoal} kcal`
             : isFocusChange
@@ -3767,6 +3965,15 @@ export async function executeTool(
         if (matchNode) linkedResolutionId = matchNode.id;
       }
 
+      const recEndType =
+        parsed.recurrence_duration_value && parsed.recurrence_duration_unit
+          ? "duration"
+          : parsed.recurrence_end_date
+            ? "until"
+            : parsed.recurrence_count
+              ? "count"
+              : "never";
+
       const created = await createRoutineBlocks(userId, {
         daysOfWeek: nonDuplicateDays,
         title: parsed.title.trim(),
@@ -3776,6 +3983,16 @@ export async function executeTool(
         notes: parsed.notes ?? null,
         linkedHabitId,
         linkedResolutionId,
+        recurrenceFrequency: parsed.recurrence_frequency ?? "weekly",
+        recurrenceInterval: parsed.recurrence_interval ?? 1,
+        recurrenceWeekdays: nonDuplicateDays,
+        recurrenceStartDate:
+          parsed.recurrence_start_date ?? getSaoPauloNowInfo().dateKey,
+        recurrenceEndType: recEndType,
+        recurrenceEndDate: parsed.recurrence_end_date ?? null,
+        recurrenceCount: parsed.recurrence_count ?? null,
+        recurrenceDurationValue: parsed.recurrence_duration_value ?? null,
+        recurrenceDurationUnit: parsed.recurrence_duration_unit ?? null,
       });
       invalidateOverviewCache();
 

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/api-auth";
 import { createTask } from "@/lib/data/repository";
 import { isValidTimeHHMM, normalizeTimeHHMM } from "@/lib/routine/helpers";
+import { sanitizeRecurrenceBody } from "@/lib/recurrence";
 import type { TaskPriority, TaskStatus } from "@/types/domain";
 
 const VALID_STATUSES: TaskStatus[] = ["todo", "in_progress", "done", "not_done"];
@@ -47,15 +48,18 @@ export async function POST(req: NextRequest) {
       ? (body.priority as TaskPriority)
       : "medium";
 
+  const dueDate =
+    typeof body.dueDate === "string" && body.dueDate.trim()
+      ? body.dueDate.trim()
+      : null;
+  const recFields = sanitizeRecurrenceBody(body, dueDate);
+
   const task = await createTask(auth.session.userId, {
     title,
     description: String(body.description ?? "").slice(0, 2000),
     priority,
     status,
-    dueDate:
-      typeof body.dueDate === "string" && body.dueDate.trim()
-        ? body.dueDate.trim()
-        : null,
+    dueDate,
     startTime,
     endTime,
     statusNote:
@@ -64,6 +68,7 @@ export async function POST(req: NextRequest) {
         : null,
     archived: Boolean(body.archived ?? false),
     isRoutineBreaker: Boolean(body.isRoutineBreaker ?? false),
+    ...recFields,
   });
   return NextResponse.json(task, { status: 201 });
 }

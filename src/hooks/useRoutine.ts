@@ -8,8 +8,17 @@ import {
   normalizeTimeHHMM,
   type RoutineConflict,
 } from "@/lib/routine/helpers";
+import {
+  countOccurrencesBeforeDate,
+  getRoutineBlockRule,
+  getWeekdayForDateKey,
+  shiftDateKey,
+} from "@/lib/recurrence";
 import type {
   HabitWithStats,
+  RecurrenceDeleteScope,
+  RecurrenceEditScope,
+  RecurrenceFields,
   ResolutionBoard,
   ResolutionNode,
   RoutineBlock,
@@ -18,8 +27,8 @@ import type {
   RoutineDayOfWeek,
 } from "@/types/domain";
 
-export interface CreateRoutineBlocksPayload {
-  daysOfWeek: RoutineDayOfWeek[];
+export interface CreateRoutineBlocksPayload extends Partial<RecurrenceFields> {
+  daysOfWeek?: RoutineDayOfWeek[];
   title: string;
   startTime: string;
   endTime: string;
@@ -29,7 +38,7 @@ export interface CreateRoutineBlocksPayload {
   linkedResolutionId?: string | null;
 }
 
-export interface UpdateRoutineBlockPayload {
+export interface UpdateRoutineBlockPayload extends Partial<RecurrenceFields> {
   dayOfWeek?: RoutineDayOfWeek;
   title?: string;
   startTime?: string;
@@ -55,12 +64,6 @@ interface ToggleRoutineApiResponse {
   error?: string;
 }
 
-function shiftDateKeyLocal(dateKey: string, deltaDays: number): string {
-  const [y, m, d] = dateKey.split("-").map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
-  return dt.toISOString().slice(0, 10);
-}
-
 function applyHabitToggleToStats(
   habit: HabitWithStats,
   dateKey: string,
@@ -75,7 +78,7 @@ function applyHabitToggleToStats(
   }
   const sortedDates = Array.from(dateSet).sort();
   const completedToday = dateSet.has(todayKey);
-  const yesterday = shiftDateKeyLocal(todayKey, -1);
+  const yesterday = shiftDateKey(todayKey, -1);
   let streak = 0;
   let cursor = completedToday
     ? todayKey
@@ -84,7 +87,7 @@ function applyHabitToggleToStats(
       : "";
   while (cursor && dateSet.has(cursor)) {
     streak += 1;
-    cursor = shiftDateKeyLocal(cursor, -1);
+    cursor = shiftDateKey(cursor, -1);
   }
   return {
     ...habit,
@@ -94,11 +97,29 @@ function applyHabitToggleToStats(
   };
 }
 
+function extractRecurrenceSnapshot(b: RoutineBlock): Partial<RecurrenceFields> {
+  return {
+    seriesId: b.seriesId ?? null,
+    recurrenceFrequency: b.recurrenceFrequency ?? "weekly",
+    recurrenceInterval: b.recurrenceInterval ?? 1,
+    recurrenceWeekdays: b.recurrenceWeekdays ?? [b.dayOfWeek],
+    recurrenceStartDate: b.recurrenceStartDate ?? null,
+    recurrenceEndType: b.recurrenceEndType ?? "never",
+    recurrenceEndDate: b.recurrenceEndDate ?? null,
+    recurrenceCount: b.recurrenceCount ?? null,
+    recurrenceDurationValue: b.recurrenceDurationValue ?? null,
+    recurrenceDurationUnit: b.recurrenceDurationUnit ?? null,
+    recurrenceExcludedDates: [...(b.recurrenceExcludedDates ?? [])],
+  };
+}
+
 export function useRoutine() {
   const {
     data,
     patchData,
     deleteWithUndo,
+    showUndoAction,
+    refresh,
     refreshRewards,
     showRewardToast,
   } = useTony();
@@ -134,7 +155,13 @@ export function useRoutine() {
 
   const getBlocksForDay = useCallback(
     (dayOfWeek: RoutineDayOfWeek): RoutineBlock[] =>
-      blocks.filter((b) => b.dayOfWeek === dayOfWeek),
+      blocks.filter((b) => {
+        if (b.recurrenceFrequency === "daily") return true;
+        if (b.recurrenceWeekdays && b.recurrenceWeekdays.length > 0) {
+          return b.recurrenceWeekdays.includes(dayOfWeek);
+        }
+        return b.dayOfWeek === dayOfWeek;
+      }),
     [blocks]
   );
 
@@ -163,20 +190,32 @@ export function useRoutine() {
       const cleanTitle = payload.title.trim();
       const startTime = normalizeTimeHHMM(payload.startTime);
       const endTime = normalizeTimeHHMM(payload.endTime);
-      const uniqueDays = Array.from(new Set(payload.daysOfWeek)).sort(
-        (a, b) => a - b
-      );
-      if (!cleanTitle || uniqueDays.length === 0 || endTime <= startTime) {
+      const freq =
+        payload.recurrenceFrequency && payload.recurrenceFrequency !== "none"
+          ? payload.recurrenceFrequency
+          : "weekly";
+      const startDate =
+        payload.recurrenceStartDate ?? getSaoPauloNowInfo().dateKey;
+      const fallbackWd = getWeekdayForDateKey(startDate);
+      const rawDays =
+        payload.recurrenceWeekdays && payload.recurrenceWeekdays.length > 0
+          ? payload.recurrenceWeekdays
+          : payload.daysOfWeek && payload.daysOfWeek.length > 0
+            ? payload.daysOfWeek
+            : [fallbackWd];
+      const uniqueDays = Array.from(new Set(rawDays)).sort((a, b) => a - b);
+
+      if (!cleanTitle || endTime <= startTime) {
         return { ok: false, error: "Dados do bloco inválidos." };
       }
 
       const nowIso = new Date().toISOString();
       const userId = data?.profile.userId ?? "local";
-      const tempPrefix = `__tmp_routine_${Date.now()}_`;
-      const optimisticBlocks: RoutineBlock[] = uniqueDays.map((day, idx) => ({
-        id: `${tempPrefix}${idx}`,
+      const tempId = `__tmp_routine_${Date.now()}`;
+      const optimisticBlock: RoutineBlock = {
+        id: tempId,
         userId,
-        dayOfWeek: day,
+        dayOfWeek: uniqueDays[0] ?? fallbackWd,
         title: cleanTitle,
         startTime,
         endTime,
@@ -184,13 +223,23 @@ export function useRoutine() {
         notes: payload.notes?.trim() ? payload.notes : null,
         linkedHabitId: payload.linkedHabitId ?? null,
         linkedResolutionId: payload.linkedResolutionId ?? null,
+        seriesId: payload.seriesId ?? null,
+        recurrenceFrequency: freq,
+        recurrenceInterval: payload.recurrenceInterval ?? 1,
+        recurrenceWeekdays: freq === "weekly" ? uniqueDays : null,
+        recurrenceStartDate: startDate,
+        recurrenceEndType: payload.recurrenceEndType ?? "never",
+        recurrenceEndDate: payload.recurrenceEndDate ?? null,
+        recurrenceCount: payload.recurrenceCount ?? null,
+        recurrenceDurationValue: payload.recurrenceDurationValue ?? null,
+        recurrenceDurationUnit: payload.recurrenceDurationUnit ?? null,
+        recurrenceExcludedDates: payload.recurrenceExcludedDates ?? [],
         createdAt: nowIso,
-      }));
-      const tempIds = new Set(optimisticBlocks.map((b) => b.id));
+      };
 
       patchData((prev) => ({
         ...prev,
-        routineBlocks: [...(prev.routineBlocks ?? []), ...optimisticBlocks],
+        routineBlocks: [...(prev.routineBlocks ?? []), optimisticBlock],
       }));
 
       try {
@@ -198,14 +247,14 @@ export function useRoutine() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            ...payload,
             daysOfWeek: uniqueDays,
             title: cleanTitle,
             startTime,
             endTime,
-            colorVariant: payload.colorVariant,
-            notes: payload.notes ?? null,
-            linkedHabitId: payload.linkedHabitId ?? null,
-            linkedResolutionId: payload.linkedResolutionId ?? null,
+            recurrenceFrequency: freq,
+            recurrenceWeekdays: freq === "weekly" ? uniqueDays : null,
+            recurrenceStartDate: startDate,
           }),
         });
         const body = (await res.json()) as {
@@ -219,7 +268,7 @@ export function useRoutine() {
         patchData((prev) => ({
           ...prev,
           routineBlocks: [
-            ...(prev.routineBlocks ?? []).filter((b) => !tempIds.has(b.id)),
+            ...(prev.routineBlocks ?? []).filter((b) => b.id !== tempId),
             ...createdBlocks,
           ],
         }));
@@ -228,7 +277,7 @@ export function useRoutine() {
         patchData((prev) => ({
           ...prev,
           routineBlocks: (prev.routineBlocks ?? []).filter(
-            (b) => !tempIds.has(b.id)
+            (b) => b.id !== tempId
           ),
         }));
         return {
@@ -253,7 +302,7 @@ export function useRoutine() {
 
       const optimisticNext: RoutineBlock = {
         ...snapshot,
-        ...(patch.dayOfWeek !== undefined ? { dayOfWeek: patch.dayOfWeek } : {}),
+        ...patch,
         ...(patch.title !== undefined ? { title: patch.title.trim() } : {}),
         ...(patch.startTime !== undefined
           ? { startTime: normalizeTimeHHMM(patch.startTime) }
@@ -261,17 +310,8 @@ export function useRoutine() {
         ...(patch.endTime !== undefined
           ? { endTime: normalizeTimeHHMM(patch.endTime) }
           : {}),
-        ...(patch.colorVariant !== undefined
-          ? { colorVariant: patch.colorVariant }
-          : {}),
         ...(patch.notes !== undefined
           ? { notes: patch.notes?.trim() ? patch.notes : null }
-          : {}),
-        ...(patch.linkedHabitId !== undefined
-          ? { linkedHabitId: patch.linkedHabitId }
-          : {}),
-        ...(patch.linkedResolutionId !== undefined
-          ? { linkedResolutionId: patch.linkedResolutionId }
           : {}),
       };
 
@@ -328,7 +368,6 @@ export function useRoutine() {
       const todayKey = getSaoPauloNowInfo().dateKey;
       const tempLogId = existing?.id ?? `__tmp_rlog_${Date.now()}`;
 
-      // Snapshot de habito/resolucao vinculados para rollback se necessario
       const prevHabitSnapshot = targetBlock?.linkedHabitId
         ? habits.find((h) => h.id === targetBlock.linkedHabitId) ?? null
         : null;
@@ -337,7 +376,6 @@ export function useRoutine() {
           null
         : null;
 
-      // 1. Atualizacao otimista imediata do bloco e de eventuais vinculos
       patchData((prev) => {
         const list = prev.routineBlockLogs ?? [];
         const hasMatch = list.some(
@@ -434,7 +472,6 @@ export function useRoutine() {
           };
         });
 
-        // Feedback visual (bonus 100% do dia tem prioridade)
         if ((payload.dailyBonusAwarded ?? 0) > 0) {
           const basePart =
             (payload.pointsDelta ?? 0) + (payload.linkedPointsDelta ?? 0);
@@ -465,7 +502,6 @@ export function useRoutine() {
           void refreshRewards();
         }
       } catch {
-        // Rollback completo em caso de erro
         patchData((prev) => {
           const list = prev.routineBlockLogs ?? [];
           const revertedLogs = existing
@@ -516,6 +552,205 @@ export function useRoutine() {
     [deleteWithUndo]
   );
 
+  const deleteBlockWithScope = useCallback(
+    async (
+      block: RoutineBlock,
+      occurrenceDate: string,
+      scope: RecurrenceDeleteScope
+    ): Promise<void> => {
+      if (scope === "all") {
+        await deleteWithUndo({ type: "routine_block", item: block });
+        return;
+      }
+
+      const prevRec = extractRecurrenceSnapshot(block);
+
+      if (scope === "single") {
+        const nextExcluded = Array.from(
+          new Set([...(block.recurrenceExcludedDates ?? []), occurrenceDate])
+        ).sort();
+        await updateBlock(block.id, { recurrenceExcludedDates: nextExcluded });
+        showUndoAction(`Ocorrência removida: ${block.title}`, async () => {
+          await updateBlock(block.id, prevRec);
+        });
+        return;
+      }
+
+      if (scope === "this_and_future") {
+        if (block.recurrenceStartDate && occurrenceDate <= block.recurrenceStartDate) {
+          await deleteWithUndo({ type: "routine_block", item: block });
+          return;
+        }
+        const newEndDate = shiftDateKey(occurrenceDate, -1);
+        await updateBlock(block.id, {
+          recurrenceEndType: "until",
+          recurrenceEndDate: newEndDate,
+          recurrenceCount: null,
+          recurrenceDurationValue: null,
+          recurrenceDurationUnit: null,
+        });
+        showUndoAction(
+          `Série encerrada a partir desta data: ${block.title}`,
+          async () => {
+            await updateBlock(block.id, prevRec);
+          }
+        );
+        return;
+      }
+
+      if (scope === "future_only") {
+        await updateBlock(block.id, {
+          recurrenceEndType: "until",
+          recurrenceEndDate: occurrenceDate,
+          recurrenceCount: null,
+          recurrenceDurationValue: null,
+          recurrenceDurationUnit: null,
+        });
+        showUndoAction(
+          `Futuras removidas (hoje mantido): ${block.title}`,
+          async () => {
+            await updateBlock(block.id, prevRec);
+          }
+        );
+        return;
+      }
+
+      // scope === "past_only"
+      const rule = getRoutineBlockRule(block);
+      const removedCount =
+        rule.endType === "count" && rule.maxOccurrences
+          ? countOccurrencesBeforeDate(rule, occurrenceDate)
+          : 0;
+      const nextCount =
+        rule.endType === "count" && rule.maxOccurrences
+          ? Math.max(1, rule.maxOccurrences - removedCount)
+          : block.recurrenceCount ?? null;
+      const nextExcluded = (block.recurrenceExcludedDates ?? []).filter(
+        (d) => d >= occurrenceDate
+      );
+
+      await updateBlock(block.id, {
+        recurrenceStartDate: occurrenceDate,
+        recurrenceCount: nextCount,
+        recurrenceExcludedDates: nextExcluded,
+      });
+      showUndoAction(
+        `Histórico anterior removido: ${block.title}`,
+        async () => {
+          await updateBlock(block.id, prevRec);
+        }
+      );
+    },
+    [deleteWithUndo, showUndoAction, updateBlock]
+  );
+
+  const updateBlockWithScope = useCallback(
+    async (
+      block: RoutineBlock,
+      occurrenceDate: string,
+      scope: RecurrenceEditScope,
+      patch: UpdateRoutineBlockPayload
+    ): Promise<RoutineMutationResult> => {
+      if (scope === "all") {
+        return updateBlock(block.id, patch);
+      }
+
+      if (scope === "single") {
+        // Exclui esta data da serie original e cria um evento pontual independente nessa data
+        const nextExcluded = Array.from(
+          new Set([...(block.recurrenceExcludedDates ?? []), occurrenceDate])
+        ).sort();
+        const exRes = await updateBlock(block.id, {
+          recurrenceExcludedDates: nextExcluded,
+        });
+        if (!exRes.ok) return exRes;
+
+        const createRes = await fetch("/api/calendar", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            kind: "event",
+            title: patch.title ?? block.title,
+            eventDate: occurrenceDate,
+            startTime: patch.startTime ?? block.startTime,
+            endTime: patch.endTime ?? block.endTime,
+            allDay: false,
+            colorVariant: patch.colorVariant ?? block.colorVariant,
+            notes: patch.notes !== undefined ? patch.notes : block.notes ?? null,
+            recurrenceFrequency: "none",
+          }),
+        });
+        if (!createRes.ok) {
+          return { ok: false, error: "Não foi possível salvar a exceção." };
+        }
+        await refresh();
+        return { ok: true };
+      }
+
+      // scope === "this_and_future"
+      if (block.recurrenceStartDate && occurrenceDate <= block.recurrenceStartDate) {
+        return updateBlock(block.id, patch);
+      }
+
+      const prevEndDate = shiftDateKey(occurrenceDate, -1);
+      const cutRes = await updateBlock(block.id, {
+        recurrenceEndType: "until",
+        recurrenceEndDate: prevEndDate,
+        recurrenceCount: null,
+        recurrenceDurationValue: null,
+        recurrenceDurationUnit: null,
+      });
+      if (!cutRes.ok) return cutRes;
+
+      const nextWeekdays =
+        patch.recurrenceWeekdays !== undefined
+          ? patch.recurrenceWeekdays
+          : block.recurrenceWeekdays ?? [block.dayOfWeek];
+
+      return createBlocks({
+        daysOfWeek: nextWeekdays ?? [getWeekdayForDateKey(occurrenceDate)],
+        title: patch.title ?? block.title,
+        startTime: patch.startTime ?? block.startTime,
+        endTime: patch.endTime ?? block.endTime,
+        colorVariant: patch.colorVariant ?? block.colorVariant,
+        notes: patch.notes !== undefined ? patch.notes : block.notes ?? null,
+        linkedHabitId:
+          patch.linkedHabitId !== undefined
+            ? patch.linkedHabitId
+            : block.linkedHabitId ?? null,
+        linkedResolutionId:
+          patch.linkedResolutionId !== undefined
+            ? patch.linkedResolutionId
+            : block.linkedResolutionId ?? null,
+        recurrenceFrequency:
+          patch.recurrenceFrequency ?? block.recurrenceFrequency ?? "weekly",
+        recurrenceInterval:
+          patch.recurrenceInterval ?? block.recurrenceInterval ?? 1,
+        recurrenceWeekdays: nextWeekdays,
+        recurrenceStartDate: occurrenceDate,
+        recurrenceEndType:
+          patch.recurrenceEndType ?? block.recurrenceEndType ?? "never",
+        recurrenceEndDate:
+          patch.recurrenceEndDate !== undefined
+            ? patch.recurrenceEndDate
+            : block.recurrenceEndDate ?? null,
+        recurrenceCount:
+          patch.recurrenceCount !== undefined
+            ? patch.recurrenceCount
+            : block.recurrenceCount ?? null,
+        recurrenceDurationValue:
+          patch.recurrenceDurationValue !== undefined
+            ? patch.recurrenceDurationValue
+            : block.recurrenceDurationValue ?? null,
+        recurrenceDurationUnit:
+          patch.recurrenceDurationUnit !== undefined
+            ? patch.recurrenceDurationUnit
+            : block.recurrenceDurationUnit ?? null,
+      });
+    },
+    [createBlocks, refresh, updateBlock]
+  );
+
   return {
     blocks,
     logs,
@@ -527,7 +762,9 @@ export function useRoutine() {
     findConflicts,
     createBlocks,
     updateBlock,
+    updateBlockWithScope,
     toggleBlockCompletion,
     deleteBlock,
+    deleteBlockWithScope,
   };
 }

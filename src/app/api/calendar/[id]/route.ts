@@ -10,6 +10,7 @@ import {
   isValidTimeHHMM,
   normalizeTimeHHMM,
 } from "@/lib/routine/helpers";
+import { sanitizeRecurrenceBody } from "@/lib/recurrence";
 import type { CalendarEventKind, RoutineColorVariant } from "@/types/domain";
 
 export async function PATCH(
@@ -88,6 +89,8 @@ export async function PATCH(
     if (typeof body.completed === "boolean") {
       patch.completed = body.completed;
     }
+
+    Object.assign(patch, sanitizeRecurrenceBody(body, patch.eventDate));
 
     const result = await updateCalendarEvent(auth.session.userId, id, patch);
     if (!result.event) {

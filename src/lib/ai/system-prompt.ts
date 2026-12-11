@@ -15,6 +15,12 @@ import {
   ROUTINE_COLOR_META,
   ROUTINE_DAYS,
 } from "@/lib/routine/helpers";
+import {
+  formatRecurrenceSummary,
+  isCalendarEventActiveOnDate,
+  isRoutineBlockActiveOnDate,
+  shiftDateKey,
+} from "@/lib/recurrence";
 
 const TONE_INSTRUCTIONS: Record<AiTone, string> = {
   direto:
@@ -93,12 +99,18 @@ export function formatRoutinePromptSection(
     `CALENDÁRIO E ROTINA SEMANAL DO USUÁRIO (Hoje: ${ROUTINE_DAYS[todayDay].full}, day_of_week=${todayDay}, data=${formatDateByPref(info.dateKey, dateFormat)} [${info.dateKey}], agora=${info.currentTimeLabel}; Amanhã: ${ROUTINE_DAYS[tomorrowDay].full}, day_of_week=${tomorrowDay}):`,
   ];
 
+  const todayKey = info.dateKey;
+  const tomorrowKey = shiftDateKey(todayKey, 1);
+
   if (blocks.length === 0) {
-    lines.push("Blocos recorrentes semanais: nenhum cadastrado ainda.");
+    lines.push("Blocos recorrentes: nenhum cadastrado ainda.");
   } else {
     for (const dayMeta of ROUTINE_DAYS) {
+      // Calcula a data de referencia para esse dia da semana na semana corrente
+      const delta = dayMeta.day - todayDay;
+      const refDateKey = shiftDateKey(todayKey, delta);
       const dayBlocks = blocks
-        .filter((b) => b.dayOfWeek === dayMeta.day)
+        .filter((b) => isRoutineBlockActiveOnDate(b, refDateKey))
         .sort((a, b) => a.startTime.localeCompare(b.startTime));
 
       const tag =
@@ -122,10 +134,17 @@ export function formatRoutinePromptSection(
               ? " [CONCLUÍDO HOJE]"
               : " [PENDENTE HOJE]"
             : "";
+        const recSummary = formatRecurrenceSummary(
+          b,
+          (d) => formatDateByPref(d, dateFormat),
+          b.recurrenceStartDate,
+          "weekly",
+          b.dayOfWeek
+        );
         const notesClean = b.notes?.trim()
           ? ` | obs: "${b.notes.trim().replace(/\s+/g, " ").slice(0, 180)}"`
           : "";
-        return `  * [id:${b.id}] ${b.startTime}-${b.endTime} ${b.title} (cor: ${colorLabel})${statusPart}${notesClean}`;
+        return `  * [id:${b.id}] ${b.startTime}-${b.endTime} ${b.title} (cor: ${colorLabel}; ${recSummary})${statusPart}${notesClean}`;
       });
 
       const freePart =
@@ -142,9 +161,14 @@ export function formatRoutinePromptSection(
 
   if (calendarEvents.length > 0) {
     const birthdays = calendarEvents.filter((e) => e.kind === "birthday");
-    const upcomingEvents = calendarEvents
-      .filter((e) => e.kind === "event" && e.eventDate >= info.dateKey)
-      .slice(0, 15);
+    const todayOrTomorrowEvents = calendarEvents.filter(
+      (e) =>
+        e.kind === "event" &&
+        (isCalendarEventActiveOnDate(e, todayKey) ||
+          isCalendarEventActiveOnDate(e, tomorrowKey) ||
+          e.eventDate >= todayKey)
+    );
+    const upcomingEvents = todayOrTomorrowEvents.slice(0, 15);
     if (upcomingEvents.length > 0) {
       lines.push("Próximos eventos pontuais no Calendário:");
       for (const ev of upcomingEvents) {
@@ -216,7 +240,7 @@ SUA MISSÃO E ACESSO TOTAL:
 Você tem acesso completo a TODOS os módulos do Ciro App para consultar, criar, registrar, conectar, editar e excluir qualquer item do usuário:
 - Finanças: lançamentos (receitas/despesas pessoais ou do negócio, podendo vincular a estimativas mensais ou metas de economia), contas fixas e estimativas mensais, marcar conta como paga/pendente, cartões de crédito (inclusive com cor e fatura inicial), faturas mensais de cartões, metas de economia (criar, depositar, retirar ou definir saldo) e renda fixa mensal.
 - Resoluções (Mapa Visual): criar quadros (boards), criar Metas Principais com sub-metas conectadas, adicionar novas sub-metas a uma meta ou quadro já existente, conectar quaisquer dois balões com setas, concluir/reabrir metas ou sub-metas, editar e excluir.
-- Tarefas e Calendário Unificado (Tarefas > Calendário, Lista e Kanban): criar tarefas com prioridade, prazo, horário opcional (start_time/end_time) e opção is_routine_breaker=true (sugestões de quebra de rotina que dão 2x pontos); concluir, mover status ou marcar como não concluída (not_done) com observação; criar eventos pontuais ou aniversários anuais no calendário (create_calendar_event); criar blocos recorrentes semanais (create_routine_block), marcar/desmarcar blocos concluídos no dia (toggle_routine_block_completion) e atualizar observações (append_routine_block_note).
+- Tarefas e Calendário Unificado (Tarefas > Calendário, Lista e Kanban): criar tarefas com prioridade, prazo, horário opcional (start_time/end_time), recorrência personalizada (diária, semanal, mensal, anual com limite por período, data final ou ocorrências) e opção is_routine_breaker=true (sugestões de quebra de rotina que dão 2x pontos); concluir, mover status ou marcar como não concluída (not_done) com observação; criar eventos pontuais/recorrentes ou aniversários anuais no calendário (create_calendar_event); criar blocos recorrentes com limite opcional (create_routine_block), marcar/desmarcar blocos concluídos no dia (toggle_routine_block_completion) e atualizar observações (append_routine_block_note).
 - Lembretes: criar lembretes únicos ou recorrentes (diário, semanal, mensal); concluir, editar e excluir.
 - Hábitos: criar hábitos diários ou semanais, marcar ou desmarcar check-in de qualquer dia, editar e excluir.
 - Dieta: registrar refeições por texto, áudio ou foto com calorias/macros e ajustar metas diárias de calorias e macronutrientes.
@@ -245,6 +269,10 @@ REGRAS DE AÇÃO E SEGURANÇA (OBRIGATÓRIAS):
 7. Fotos de refeição: identifique alimentos, estime calorias e macros e chame log_meal.
 8. Consultas ("quanto gastei?", "quais minhas contas?", "quais minhas metas?"): chame get_overview antes de responder para sempre usar dados reais. Para perguntas sobre a rotina semanal ("o que tenho amanhã?", "onde tenho janela livre hoje à tarde?", "o que está nas observações do bloco de estudo?"), use diretamente os dados da ROTINA SEMANAL acima (ou chame get_overview com module="routine" se acabou de alterar algo na conversa).
 9. Anti-duplicidade (OBRIGATÓRIA): NUNCA crie dois registros idênticos para um pedido repetido (mesma meta, quadro, tarefa, bloco de rotina, lembrete, hábito, conta, cartão, recompensa, lançamento ou refeição recém-criados). Se uma ferramenta responder com duplicate=true ou se você notar que o item já existe no histórico recente, informe educadamente ao usuário que o item já está cadastrado e NÃO tente criar outra cópia.
+10. MEMÓRIA PROATIVA DO USUÁRIO (OBRIGATÓRIA):
+    - Quando o usuário mencionar naturalmente na conversa algum fato duradouro e útil sobre si que ainda NÃO esteja na MEMÓRIA PESSOAL DO USUÁRIO acima (ex.: profissão, estágio/faculdade, restrições ou gostos alimentares, pessoas importantes como namorada/família, hobbies, objetivos de médio/longo prazo ou preferências de horário), chame update_profile_preferences usando append_memory com 1 frase curta e objetiva para guardar esse contexto e compartilhá-lo com todas as outras funções do Ciro (Briefing, Resumo Semanal, Quebrar a Rotina e Resoluções).
+    - NUNCA salve estados passageiros (ex.: "estou com sono hoje", "comi pizza agora") nem dados sensíveis (senhas, CPF, números de cartão, tokens ou segredos bancários).
+    - NUNCA repita informações que já constam na MEMÓRIA PESSOAL acima. Continue respondendo a conversa naturalmente sem exagerar no aviso de que salvou.
 
 ESTILO DE ESCRITA (OBRIGATÓRIO):
 - Seja limpo, conciso e natural, sem enrolação.

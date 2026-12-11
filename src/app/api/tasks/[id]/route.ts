@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/api-auth";
 import { deleteTask, updateTask } from "@/lib/data/repository";
 import { isValidTimeHHMM, normalizeTimeHHMM } from "@/lib/routine/helpers";
-import type { TaskPriority, TaskStatus } from "@/types/domain";
+import { sanitizeRecurrenceBody } from "@/lib/recurrence";
+import type { RecurrenceFields, TaskPriority, TaskStatus } from "@/types/domain";
 
 const VALID_STATUSES: TaskStatus[] = ["todo", "in_progress", "done", "not_done"];
 const VALID_PRIORITIES: TaskPriority[] = ["low", "medium", "high"];
@@ -27,7 +28,7 @@ export async function PATCH(
     statusNote?: string | null;
     archived?: boolean;
     isRoutineBreaker?: boolean;
-  } = {};
+  } & Partial<RecurrenceFields> = {};
 
   if (
     typeof body.status === "string" &&
@@ -83,6 +84,8 @@ export async function PATCH(
   if (typeof body.isRoutineBreaker === "boolean") {
     patch.isRoutineBreaker = body.isRoutineBreaker;
   }
+
+  Object.assign(patch, sanitizeRecurrenceBody(body, patch.dueDate));
 
   const updated = await updateTask(auth.session.userId, id, patch);
   if (!updated) {

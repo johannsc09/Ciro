@@ -23,6 +23,7 @@ import type {
   SavingsGoal,
   Subscription,
   TaskItem,
+  TaskOccurrenceLog,
   Transaction,
   UserCosmetic,
   UserProfile,
@@ -44,6 +45,7 @@ export interface LocalStoreData {
   habits: Habit[];
   habitLogs: HabitLog[];
   tasks: TaskItem[];
+  taskOccurrenceLogs?: TaskOccurrenceLog[];
   calendarEvents?: CalendarEvent[];
   routineBlocks?: RoutineBlock[];
   routineBlockLogs?: RoutineBlockLog[];
@@ -548,6 +550,7 @@ export function createSeedData(userId = LOCAL_DEMO_USER_ID): LocalStoreData {
     calendarEvents: [],
     routineBlocks: [],
     routineBlockLogs: [],
+    taskOccurrenceLogs: [],
   };
 }
 
@@ -590,6 +593,7 @@ export function readLocalStore(): LocalStoreData {
       calendarEvents: parsed.calendarEvents ?? [],
       routineBlocks: parsed.routineBlocks ?? [],
       routineBlockLogs: parsed.routineBlockLogs ?? [],
+      taskOccurrenceLogs: parsed.taskOccurrenceLogs ?? [],
     };
   } catch {
     const seed = createSeedData();

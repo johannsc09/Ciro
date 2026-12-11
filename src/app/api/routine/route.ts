@@ -7,6 +7,7 @@ import {
   isValidTimeHHMM,
   normalizeTimeHHMM,
 } from "@/lib/routine/helpers";
+import { sanitizeRecurrenceBody } from "@/lib/recurrence";
 import type { RoutineColorVariant, RoutineDayOfWeek } from "@/types/domain";
 
 export async function POST(req: NextRequest) {
@@ -40,11 +41,19 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const recFields = sanitizeRecurrenceBody(body);
+    const freq =
+      recFields.recurrenceFrequency && recFields.recurrenceFrequency !== "none"
+        ? recFields.recurrenceFrequency
+        : "weekly";
+
     let daysOfWeek: RoutineDayOfWeek[] = [];
     if (Array.isArray(body.daysOfWeek)) {
       daysOfWeek = body.daysOfWeek
         .map((d) => Number(d))
         .filter((d): d is RoutineDayOfWeek => isValidRoutineDay(d));
+    } else if (Array.isArray(recFields.recurrenceWeekdays)) {
+      daysOfWeek = recFields.recurrenceWeekdays;
     } else if (body.dayOfWeek !== undefined) {
       const single = Number(body.dayOfWeek);
       if (isValidRoutineDay(single)) {
@@ -52,7 +61,7 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    if (daysOfWeek.length === 0) {
+    if (freq === "weekly" && daysOfWeek.length === 0) {
       return NextResponse.json(
         { error: "Selecione pelo menos um dia da semana." },
         { status: 400 }
@@ -86,6 +95,9 @@ export async function POST(req: NextRequest) {
       notes,
       linkedHabitId,
       linkedResolutionId,
+      ...recFields,
+      recurrenceFrequency: freq,
+      ...(freq === "weekly" ? { recurrenceWeekdays: daysOfWeek } : {}),
     });
 
     return NextResponse.json({ blocks: created }, { status: 201 });

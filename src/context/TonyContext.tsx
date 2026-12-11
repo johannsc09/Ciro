@@ -36,6 +36,7 @@ import type {
   SavingsGoal,
   Subscription,
   TaskItem,
+  TaskOccurrenceLog,
   TaskStatus,
   ToolActionCard,
   Transaction,
@@ -130,6 +131,7 @@ interface TonyContextValue {
   showRewardToast: (toast: Omit<RewardToastItem, "id">) => void;
   undoToast: UndoToastItem | null;
   dismissUndoToast: () => void;
+  showUndoAction: (label: string, onUndo: () => Promise<void>) => void;
   triggerUndoToast: () => Promise<void>;
   deleteWithUndo: (target: DeletableEntity) => Promise<void>;
   refresh: () => Promise<void>;
@@ -162,6 +164,12 @@ interface TonyContextValue {
   toggleReminderOptimistic: (reminderId: string, completed: boolean) => Promise<void>;
   setTaskStatusOptimistic: (
     taskId: string,
+    status: TaskStatus,
+    statusNote?: string | null
+  ) => Promise<void>;
+  setTaskOccurrenceStatusOptimistic: (
+    taskId: string,
+    dateKey: string,
     status: TaskStatus,
     statusNote?: string | null
   ) => Promise<void>;
@@ -415,6 +423,17 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
       return { ...curr, closing: true };
     });
   }, []);
+
+  const showUndoAction = useCallback(
+    (label: string, onUndo: () => Promise<void>) => {
+      setUndoToast({
+        id: `undo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        label,
+        onUndo,
+      });
+    },
+    []
+  );
 
   // Fecha o toast de desfazer automaticamente após 10 segundos (com animação de saída)
   useEffect(() => {
@@ -1317,6 +1336,125 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
     [data, refreshRewards, showRewardToast]
   );
 
+  const setTaskOccurrenceStatusOptimistic = useCallback(
+    async (
+      taskId: string,
+      dateKey: string,
+      status: TaskStatus,
+      statusNote?: string | null
+    ) => {
+      const prevSnapshot = data;
+      const targetTask = data?.tasks.find((t) => t.id === taskId) ?? null;
+      const nowIso = new Date().toISOString();
+
+      setData((prev) => {
+        if (!prev) return prev;
+        const list = prev.taskOccurrenceLogs ?? [];
+        const existing = list.find(
+          (l) => l.taskId === taskId && l.date === dateKey
+        );
+        const nextLogs: TaskOccurrenceLog[] = existing
+          ? list.map((l) =>
+              l.taskId === taskId && l.date === dateKey
+                ? {
+                    ...l,
+                    status,
+                    ...(statusNote !== undefined ? { statusNote } : {}),
+                    updatedAt: nowIso,
+                  }
+                : l
+            )
+          : [
+              {
+                id: `__tmp_tocc_${Date.now()}`,
+                userId: prev.profile.userId,
+                taskId,
+                date: dateKey,
+                status,
+                statusNote: statusNote ?? null,
+                pointsAwarded: 0,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              },
+              ...list,
+            ];
+        return { ...prev, taskOccurrenceLogs: nextLogs };
+      });
+
+      try {
+        const res = await fetch(`/api/tasks/${taskId}/occurrence`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            date: dateKey,
+            status,
+            ...(statusNote !== undefined ? { statusNote } : {}),
+          }),
+        });
+        const body = (await res.json()) as {
+          log?: TaskOccurrenceLog;
+          pointsDelta?: number;
+          error?: string;
+        };
+        if (!res.ok || !body.log) {
+          throw new Error(body.error || "Falha ao atualizar ocorrência");
+        }
+        const savedLog = body.log;
+        const delta = body.pointsDelta ?? 0;
+
+        setData((prev) => {
+          if (!prev) return prev;
+          const list = prev.taskOccurrenceLogs ?? [];
+          const hasMatch = list.some(
+            (l) => l.taskId === taskId && l.date === dateKey
+          );
+          const nextLogs = hasMatch
+            ? list.map((l) =>
+                l.taskId === taskId && l.date === dateKey ? savedLog : l
+              )
+            : [savedLog, ...list];
+
+          const nextRewards =
+            delta !== 0
+              ? {
+                  ...prev.rewards,
+                  summary: {
+                    ...prev.rewards.summary,
+                    availablePoints: Math.max(
+                      0,
+                      prev.rewards.summary.availablePoints + delta
+                    ),
+                  },
+                }
+              : prev.rewards;
+
+          return {
+            ...prev,
+            taskOccurrenceLogs: nextLogs,
+            rewards: nextRewards,
+          };
+        });
+
+        if (delta > 0 && targetTask) {
+          showRewardToast({
+            kind: "points",
+            pointsDelta: delta,
+            title: targetTask.title,
+            subtitle: targetTask.isRoutineBreaker
+              ? "Quebra de rotina concluída (2x pontos)!"
+              : "Tarefa recorrente concluída.",
+          });
+        }
+        if (delta !== 0) {
+          void refreshRewards();
+        }
+      } catch {
+        if (prevSnapshot) setData(prevSnapshot);
+      }
+    },
+    [data, refreshRewards, showRewardToast]
+  );
+
   const archiveTasksOptimistic = useCallback(
     async (taskIds: string[], archived = true) => {
       if (taskIds.length === 0) return;
@@ -1951,6 +2089,22 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
                   priority: t.priority,
                   status: t.status,
                   dueDate: t.dueDate,
+                  startTime: t.startTime ?? null,
+                  endTime: t.endTime ?? null,
+                  statusNote: t.statusNote ?? null,
+                  archived: t.archived ?? false,
+                  isRoutineBreaker: t.isRoutineBreaker ?? false,
+                  seriesId: t.seriesId ?? null,
+                  recurrenceFrequency: t.recurrenceFrequency ?? "none",
+                  recurrenceInterval: t.recurrenceInterval ?? 1,
+                  recurrenceWeekdays: t.recurrenceWeekdays ?? null,
+                  recurrenceStartDate: t.recurrenceStartDate ?? null,
+                  recurrenceEndType: t.recurrenceEndType ?? "never",
+                  recurrenceEndDate: t.recurrenceEndDate ?? null,
+                  recurrenceCount: t.recurrenceCount ?? null,
+                  recurrenceDurationValue: t.recurrenceDurationValue ?? null,
+                  recurrenceDurationUnit: t.recurrenceDurationUnit ?? null,
+                  recurrenceExcludedDates: t.recurrenceExcludedDates ?? [],
                 }),
               });
               await refresh();
@@ -2168,7 +2322,10 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
-                  daysOfWeek: [b.dayOfWeek],
+                  daysOfWeek:
+                    b.recurrenceWeekdays && b.recurrenceWeekdays.length > 0
+                      ? b.recurrenceWeekdays
+                      : [b.dayOfWeek],
                   title: b.title,
                   startTime: b.startTime,
                   endTime: b.endTime,
@@ -2176,6 +2333,17 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
                   notes: b.notes ?? null,
                   linkedHabitId: b.linkedHabitId ?? null,
                   linkedResolutionId: b.linkedResolutionId ?? null,
+                  seriesId: b.seriesId ?? null,
+                  recurrenceFrequency: b.recurrenceFrequency ?? "weekly",
+                  recurrenceInterval: b.recurrenceInterval ?? 1,
+                  recurrenceWeekdays: b.recurrenceWeekdays ?? [b.dayOfWeek],
+                  recurrenceStartDate: b.recurrenceStartDate ?? null,
+                  recurrenceEndType: b.recurrenceEndType ?? "never",
+                  recurrenceEndDate: b.recurrenceEndDate ?? null,
+                  recurrenceCount: b.recurrenceCount ?? null,
+                  recurrenceDurationValue: b.recurrenceDurationValue ?? null,
+                  recurrenceDurationUnit: b.recurrenceDurationUnit ?? null,
+                  recurrenceExcludedDates: b.recurrenceExcludedDates ?? [],
                 }),
               });
               await refresh();
@@ -2215,6 +2383,17 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
                   allDay: ev.allDay,
                   colorVariant: ev.colorVariant,
                   notes: ev.notes ?? null,
+                  seriesId: ev.seriesId ?? null,
+                  recurrenceFrequency: ev.recurrenceFrequency ?? "none",
+                  recurrenceInterval: ev.recurrenceInterval ?? 1,
+                  recurrenceWeekdays: ev.recurrenceWeekdays ?? null,
+                  recurrenceStartDate: ev.recurrenceStartDate ?? null,
+                  recurrenceEndType: ev.recurrenceEndType ?? "never",
+                  recurrenceEndDate: ev.recurrenceEndDate ?? null,
+                  recurrenceCount: ev.recurrenceCount ?? null,
+                  recurrenceDurationValue: ev.recurrenceDurationValue ?? null,
+                  recurrenceDurationUnit: ev.recurrenceDurationUnit ?? null,
+                  recurrenceExcludedDates: ev.recurrenceExcludedDates ?? [],
                 }),
               });
               await refresh();
@@ -2474,6 +2653,7 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
         showRewardToast,
         undoToast,
         dismissUndoToast,
+        showUndoAction,
         triggerUndoToast,
         deleteWithUndo,
         refresh,
@@ -2496,6 +2676,7 @@ export function TonyProvider({ children }: { children: React.ReactNode }) {
         toggleHabitOptimistic,
         toggleReminderOptimistic,
         setTaskStatusOptimistic,
+        setTaskOccurrenceStatusOptimistic,
         archiveTasksOptimistic,
         toggleBillPaymentOptimistic,
         saveCreditCardOptimistic,

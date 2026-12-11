@@ -6,6 +6,7 @@ import {
   isValidTimeHHMM,
   normalizeTimeHHMM,
 } from "@/lib/routine/helpers";
+import { sanitizeRecurrenceBody } from "@/lib/recurrence";
 import type { CalendarEventKind, RoutineColorVariant } from "@/types/domain";
 
 export async function POST(req: NextRequest) {
@@ -67,6 +68,8 @@ export async function POST(req: NextRequest) {
     const notes =
       typeof body.notes === "string" ? body.notes.slice(0, 4000) : null;
 
+    const recFields = sanitizeRecurrenceBody(body, eventDate);
+
     const created = await createCalendarEvent(auth.session.userId, {
       kind,
       title,
@@ -76,6 +79,7 @@ export async function POST(req: NextRequest) {
       allDay,
       colorVariant,
       notes,
+      ...recFields,
     });
 
     return NextResponse.json(created, { status: 201 });

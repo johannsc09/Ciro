@@ -3,7 +3,7 @@ import { GoogleGenAI } from "@google/genai";
 import { requireSession } from "@/lib/api-auth";
 import { isGeminiConfigured } from "@/lib/supabase/config";
 import { createInteractionWithFallback } from "@/lib/ai/models";
-import { formatMemoryPromptSection } from "@/lib/ai/system-prompt";
+import { buildSharedUserContext } from "@/lib/ai/user-context";
 import { splitResolutionNotes } from "@/lib/resolutions/helpers";
 import { computeAiRoutePositions } from "@/lib/resolutions/layout";
 import {
@@ -70,10 +70,17 @@ export async function POST(req: NextRequest) {
     try {
       const client = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY! });
       const { userNotes: parentNotes } = splitResolutionNotes(parent.notes);
-      const memorySection = formatMemoryPromptSection(overview.profile);
+      const sharedContext = buildSharedUserContext(overview, {
+        includeRoutine: true,
+        includeTodayEvents: false,
+        includeHabits: true,
+        includeResolutions: false,
+        includeSavings: true,
+        includeJournal: false,
+      });
       const prompt = `Você é o Ciro, assistente pessoal do usuário. Quebre a meta pessoal abaixo em 4 a 5 sub-metas pequenas, práticas e cadenciadas em ordem lógica para o usuário alcançar o objetivo final.
 
-${memorySection}
+${sharedContext}
 
 Meta principal: "${parent.title}"
 Detalhes extras: "${parentNotes || "Nenhum"}"

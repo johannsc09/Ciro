@@ -24,6 +24,35 @@ export type DateFormatPref =
 export type TimeFormatPref = "24h" | "12h";
 export type CurrencyCodePref = "BRL" | "USD" | "EUR" | "GBP";
 export type CalendarEventKind = "event" | "birthday";
+export type RecurrenceFrequency =
+  | "none"
+  | "daily"
+  | "weekly"
+  | "monthly"
+  | "yearly";
+export type RecurrenceEndType = "never" | "until" | "count" | "duration";
+export type RecurrenceDurationUnit = "days" | "weeks" | "months" | "years";
+export type RecurrenceDeleteScope =
+  | "single"
+  | "this_and_future"
+  | "future_only"
+  | "past_only"
+  | "all";
+export type RecurrenceEditScope = "single" | "this_and_future" | "all";
+
+export interface RecurrenceFields {
+  seriesId?: string | null;
+  recurrenceFrequency?: RecurrenceFrequency;
+  recurrenceInterval?: number;
+  recurrenceWeekdays?: RoutineDayOfWeek[] | null;
+  recurrenceStartDate?: string | null; // YYYY-MM-DD
+  recurrenceEndType?: RecurrenceEndType;
+  recurrenceEndDate?: string | null; // YYYY-MM-DD
+  recurrenceCount?: number | null;
+  recurrenceDurationValue?: number | null;
+  recurrenceDurationUnit?: RecurrenceDurationUnit | null;
+  recurrenceExcludedDates?: string[];
+}
 export type RoutineColorVariant =
   | "peach"
   | "sage"
@@ -227,7 +256,7 @@ export interface HabitWithStats extends Habit {
   completedDates: string[];
 }
 
-export interface TaskItem {
+export interface TaskItem extends RecurrenceFields {
   id: string;
   userId: string;
   title: string;
@@ -244,7 +273,19 @@ export interface TaskItem {
   updatedAt: string;
 }
 
-export interface CalendarEvent {
+export interface TaskOccurrenceLog {
+  id: string;
+  userId: string;
+  taskId: string;
+  date: string; // YYYY-MM-DD
+  status: TaskStatus;
+  statusNote?: string | null;
+  pointsAwarded: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CalendarEvent extends RecurrenceFields {
   id: string;
   userId: string;
   kind: CalendarEventKind;
@@ -261,7 +302,7 @@ export interface CalendarEvent {
   updatedAt: string;
 }
 
-export interface RoutineBlock {
+export interface RoutineBlock extends RecurrenceFields {
   id: string;
   userId: string;
   dayOfWeek: RoutineDayOfWeek;
@@ -539,6 +580,7 @@ export interface OverviewPayload {
   cardInvoiceItems: CardInvoiceItem[];
   habits: HabitWithStats[];
   tasks: TaskItem[];
+  taskOccurrenceLogs: TaskOccurrenceLog[];
   calendarEvents: CalendarEvent[];
   routineBlocks: RoutineBlock[];
   routineBlockLogs: RoutineBlockLog[];

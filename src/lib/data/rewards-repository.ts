@@ -452,6 +452,79 @@ export async function syncTaskReward(
   });
 }
 
+export async function syncTaskOccurrenceReward(params: {
+  userId: string;
+  task: TaskItem;
+  dateKey: string;
+  status: TaskItem["status"];
+}): Promise<number> {
+  const key = `task_occ:${params.task.id}:${params.dateKey}`;
+  if (params.status !== "done") {
+    await deleteRewardEventBySourceKey(params.userId, key);
+    return 0;
+  }
+
+  const todayKey = getTodaySaoPauloKey();
+  if (params.dateKey !== todayKey) {
+    await deleteRewardEventBySourceKey(params.userId, key);
+    return 0;
+  }
+
+  let dayEvents: RewardEvent[] = [];
+  if (isLocalMode(params.userId)) {
+    const store = readLocalStore();
+    dayEvents = (store.rewardEvents ?? []).filter(
+      (e) => e.sourceType === "task" && e.occurredDate === params.dateKey
+    );
+  } else {
+    try {
+      const supabase = await getDb();
+      const { data } = await supabase
+        .from("reward_events")
+        .select("*")
+        .eq("user_id", params.userId)
+        .eq("source_type", "task")
+        .eq("occurred_date", params.dateKey);
+      dayEvents = (data ?? []).map((e) => ({
+        id: e.id,
+        userId: e.user_id,
+        sourceKey: e.source_key,
+        sourceType: "task" as const,
+        sourceId: e.source_id ?? null,
+        title: e.title,
+        points: Number(e.points ?? 0),
+        occurredDate: e.occurred_date,
+        createdAt: e.created_at,
+      }));
+    } catch {
+      dayEvents = [];
+    }
+  }
+
+  const award = computeAwardableTaskPoints(
+    params.task,
+    dayEvents,
+    params.dateKey
+  );
+  if (award.points <= 0) {
+    await deleteRewardEventBySourceKey(params.userId, key);
+    return 0;
+  }
+
+  await upsertRewardEvent(params.userId, {
+    sourceKey: key,
+    sourceType: "task",
+    sourceId: params.task.id,
+    title:
+      params.task.isRoutineBreaker && award.doubled
+        ? `Quebra de Rotina: ${params.task.title}`
+        : `Tarefa: ${params.task.title}`,
+    points: award.points,
+    occurredDate: params.dateKey,
+  });
+  return award.points;
+}
+
 export async function syncCalendarEventReward(params: {
   userId: string;
   eventId: string;

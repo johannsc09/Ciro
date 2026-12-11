@@ -11,6 +11,7 @@ import {
   isValidTimeHHMM,
   normalizeTimeHHMM,
 } from "@/lib/routine/helpers";
+import { sanitizeRecurrenceBody } from "@/lib/recurrence";
 import type { RoutineColorVariant, RoutineDayOfWeek } from "@/types/domain";
 
 export async function PATCH(
@@ -85,6 +86,12 @@ export async function PATCH(
     ) {
       patch.linkedResolutionId = body.linkedResolutionId;
     }
+
+    const recPatch = sanitizeRecurrenceBody(body);
+    if (recPatch.recurrenceFrequency === "none") {
+      delete recPatch.recurrenceFrequency;
+    }
+    Object.assign(patch, recPatch);
 
     const updated = await updateRoutineBlock(auth.session.userId, id, patch);
     if (!updated) {
