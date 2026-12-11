@@ -1232,7 +1232,7 @@ export function FinancesView() {
             </h1>
             <p className="text-xs text-[var(--ink-secondary)]">
               Controle diário, mensal e anual com contas fixas, cartões e
-              projeção de sobra.
+              saldo disponível.
             </p>
           </div>
 
@@ -1361,7 +1361,7 @@ export function FinancesView() {
                 {periodMode === "daily"
                   ? "Saldo do dia"
                   : periodMode === "monthly"
-                    ? "Projeção de sobra"
+                    ? "Saldo disponível"
                     : "Saldo projetado no ano"}
               </span>
               <Wallet

@@ -212,6 +212,7 @@ export function NowDashboardView() {
     const activeBills = (data?.subscriptions ?? [])
       .filter((s) => s.active)
       .sort((a, b) => a.billingDay - b.billingDay);
+    const activeBillIdSet = new Set(activeBills.map((b) => b.id));
 
     const subsMonthly = activeBills.reduce(
       (sum, s) =>
@@ -233,6 +234,46 @@ export function NowDashboardView() {
       );
     }
 
+    const billsMonthlyEffective = activeBills.reduce((sum, b) => {
+      const planned = b.billingCycle === "yearly" ? b.amount / 12 : b.amount;
+      const spent = linkedSpentByBillId.get(b.id) ?? 0;
+      return sum + Math.max(planned, spent);
+    }, 0);
+
+    const monthInvoices = (data?.cardInvoices ?? []).filter(
+      (inv) => inv.monthKey === currentMonthKey
+    );
+    const monthInvoiceIdSet = new Set(monthInvoices.map((inv) => inv.id));
+    const linkedPaidByInvoiceId = new Map<string, number>();
+    for (const t of monthTxs) {
+      if (t.type !== "expense" || !t.cardInvoiceId) continue;
+      if (!monthInvoiceIdSet.has(t.cardInvoiceId)) continue;
+      linkedPaidByInvoiceId.set(
+        t.cardInvoiceId,
+        (linkedPaidByInvoiceId.get(t.cardInvoiceId) ?? 0) + t.amount
+      );
+    }
+    const cardsMonthEffective = monthInvoices.reduce((sum, inv) => {
+      const paidTx = linkedPaidByInvoiceId.get(inv.id) ?? 0;
+      return sum + Math.max(inv.amount, paidTx);
+    }, 0);
+
+    const unlinkedMonthExpense = monthTxs
+      .filter(
+        (t) =>
+          t.type === "expense" &&
+          (!t.subscriptionId || !activeBillIdSet.has(t.subscriptionId)) &&
+          !(t.cardInvoiceId && monthInvoiceIdSet.has(t.cardInvoiceId))
+      )
+      .reduce((s, t) => s + t.amount, 0);
+
+    const fixedMonthlyIncome =
+      (data?.profile.monthlyIncomePersonal ?? 0) +
+      (data?.profile.monthlyIncomeBusiness ?? 0);
+    const totalInflow = monthIncome + fixedMonthlyIncome;
+    const totalOutflow =
+      unlinkedMonthExpense + billsMonthlyEffective + cardsMonthEffective;
+
     const paidBillsCount = activeBills.filter((b) =>
       b.kind === "budget"
         ? (linkedSpentByBillId.get(b.id) ?? 0) >= b.amount
@@ -247,7 +288,7 @@ export function NowDashboardView() {
       monthExpense,
       monthExpenseCommon,
       monthGoalDeposit,
-      monthBalance: monthIncome - monthExpense,
+      monthBalance: totalInflow - totalOutflow,
       todayExpense,
       subsMonthly,
       recent: txs.slice(0, 4),
@@ -260,9 +301,12 @@ export function NowDashboardView() {
       goals,
     };
   }, [
+    data?.profile.monthlyIncomePersonal,
+    data?.profile.monthlyIncomeBusiness,
     data?.transactions,
     data?.subscriptions,
     data?.billPayments,
+    data?.cardInvoices,
     data?.savingsGoals,
     currentMonthKey,
     todayKey,
@@ -1075,7 +1119,7 @@ export function NowDashboardView() {
                 className="flex flex-col justify-between bg-[var(--bg-surface)] p-4 text-left transition hover:bg-[var(--bg-surface-hover)]"
               >
                 <span className="text-[13px] font-medium text-[var(--ink-secondary)]">
-                  Saldo do mês
+                  Saldo disponível
                 </span>
                 <span
                   className={`mt-2 font-editorial text-2xl font-semibold tabular-nums ${
